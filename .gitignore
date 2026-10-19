@@ -72,3 +72,12 @@ Testing/
 data/*.fvecs
 data/*.ivecs
 data/*.tar.gz
+
+
+#task files
+Tasks
+
+# Agent and IDE files
+.agents/
+.mcp.json
+GEMINI.md
