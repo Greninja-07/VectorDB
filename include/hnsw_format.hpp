@@ -10,8 +10,8 @@
 
 namespace hnsw {
 
-// File magic identifier: "HNSW" in ASCII (0x484E5357)
-inline constexpr uint32_t HNSW_MAGIC = 0x484E5357;
+// File magic identifier: 0x57534E48 stores ASCII "HNSW" in little-endian ('H' | 'N'<<8 | 'S'<<16 | 'W'<<24)
+inline constexpr uint32_t HNSW_MAGIC = 0x57534E48;
 
 // Format version
 inline constexpr uint32_t HNSW_VERSION = 1;
@@ -128,13 +128,33 @@ public:
         return std::span<uint32_t>(ids, deg);
     }
 
-    // Append a neighbor to a layer
-    void add_neighbor(uint32_t layer, uint32_t neighbor_id) {
+    uint32_t max_degree(uint32_t layer) const noexcept {
+        return (layer == 0) ? M0_ : M_;
+    }
+
+    // Append a neighbor to a layer (returns false if list is full)
+    bool add_neighbor(uint32_t layer, uint32_t neighbor_id) {
         uint8_t* lp = layer_ptr(layer);
         uint32_t* deg_ptr = reinterpret_cast<uint32_t*>(lp);
+        if (*deg_ptr >= max_degree(layer)) {
+            return false;
+        }
         uint32_t* ids = reinterpret_cast<uint32_t*>(lp + sizeof(uint32_t));
         ids[*deg_ptr] = neighbor_id;
         (*deg_ptr)++;
+        return true;
+    }
+
+    // Overwrite neighbors list for a layer (used during heuristic pruning)
+    void set_neighbors(uint32_t layer, std::span<const uint32_t> new_nbrs) {
+        assert(new_nbrs.size() <= max_degree(layer));
+        uint8_t* lp = layer_ptr(layer);
+        uint32_t* deg_ptr = reinterpret_cast<uint32_t*>(lp);
+        uint32_t* ids = reinterpret_cast<uint32_t*>(lp + sizeof(uint32_t));
+        *deg_ptr = static_cast<uint32_t>(new_nbrs.size());
+        for (size_t i = 0; i < new_nbrs.size(); ++i) {
+            ids[i] = new_nbrs[i];
+        }
     }
 };
 

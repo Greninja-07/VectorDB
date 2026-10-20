@@ -20,21 +20,21 @@ The goal of Task 1.3 is to implement an on-disk, multi-layer **HNSW index** back
 
 Before writing HNSW code, understand these three existing components:
 
-### A. `MmapArena` ([include/mmaparena.hpp](file:///f:/Coding/projects/VectorDB/include/mmaparena.hpp), [src/mmaparena.cpp](file:///f:/Coding/projects/VectorDB/src/mmaparena.cpp))
+### A. `MmapArena` ([include/mmaparena.hpp](../include/mmaparena.hpp), [src/mmaparena.cpp](../src/mmaparena.cpp))
 * **Role:** Owns the virtual memory mapping for the `.hnsw` graph file.
 * **Zero Raw Pointers:** When the arena grows (`resize()`), the OS may remap the file to a completely different virtual address. Any raw C++ pointer (`Node*`) is invalidated. **Always store node IDs (`uint32_t`) or byte offsets**, and resolve them into memory on-demand via `arena.data() + offset`.
 * **Trivially Copyable Layout:** Mapped memory cannot store dynamic heap containers (`std::vector`, `std::string`) or virtual tables. Every structure in the file must be plain binary data.
 
-### B. `DistanceEngine` ([include/distance_engine.hpp](file:///f:/Coding/projects/VectorDB/include/distance_engine.hpp), [src/distance_engine.cpp](file:///f:/Coding/projects/VectorDB/src/distance_engine.cpp))
+### B. `DistanceEngine` ([include/distance_engine.hpp](../include/distance_engine.hpp), [src/distance_engine.cpp](../src/distance_engine.cpp))
 * **Role:** High-performance vectorized distance calculation using SIMD (AVX2).
 * **Squared L2 Only:** Calls `DistanceEngine::l2_squared(vec_a, vec_b, dim)` without taking a square root.
 * **64-Byte Alignment Contract:** Both input pointers must be aligned to 64 bytes (`kAssumedAlignment`). If a caller passes an unaligned query vector, allocate a temporary 64-byte aligned scratch buffer, copy the query into it, and pass the scratch buffer to `DistanceEngine`.
 
-### C. `types.hpp` & Vector Storage ([include/types.hpp](file:///f:/Coding/projects/VectorDB/include/types.hpp))
+### C. `types.hpp` & Vector Storage ([include/types.hpp](../include/types.hpp))
 * **Role:** Provides vector records by ID.
 * **Decoupled Architecture:** The graph does not duplicate vector floats. When HNSW computes distance between node `u` and neighbor `v`, it looks up vector `v` from the vector storage using `v`'s `uint32_t` ID.
 
-### D. `flat_search.hpp` ([include/flat_search.hpp](file:///f:/Coding/projects/VectorDB/include/flat_search.hpp))
+### D. `flat_search.hpp` ([include/flat_search.hpp](../include/flat_search.hpp))
 * **Role:** The Phase 0 brute-force $O(N)$ baseline. Used to generate ground-truth `.ivecs` for subsets of SIFT and to compute `Recall@10`.
 
 ---
@@ -47,9 +47,9 @@ Read these before writing code:
    * *Malkov & Yashunin (2016)*: *"Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs"* ([arXiv:1603.09320](https://arxiv.org/abs/1603.09320)).
    * Focus especially on **Section 3 (Algorithms 1, 2, 4, 5)**.
 2. **Project Blog:**
-   * [`Tasks/hnsw blog.pdf`](file:///f:/Coding/projects/VectorDB/Tasks/hnsw%20blog.pdf): Intuitive visual explanation of greedy routing, multi-layer skip-lists, and neighbor selection.
+   * [`Tasks/hnsw blog.pdf`](../Tasks/hnsw%20blog.pdf): Intuitive visual explanation of greedy routing, multi-layer skip-lists, and neighbor selection.
 3. **Project Specification:**
-   * [`Tasks/Task 1.3 - HNSW Implementation.pdf`](file:///f:/Coding/projects/VectorDB/Tasks/Task%201.3%20-%20HNSW%20Implementation.pdf): Full specification of interface, parameters, edge cases, and test requirements.
+   * [`Tasks/Task 1.3 - HNSW Implementation.pdf`](../Tasks/Task%201.3%20-%20HNSW%20Implementation.pdf): Full specification of interface, parameters, edge cases, and test requirements.
 
 ---
 
@@ -104,20 +104,24 @@ Used during insertion and query search:
 The mapped file must begin with a fixed-size header:
 ```cpp
 struct HnswHeader {
-    uint32_t magic;           // Unique identifier (e.g., 0x484E5357 "HNSW")
-    uint32_t version;         // Format version (e.g., 1)
-    uint32_t dim;             // Vector dimension
-    uint32_t element_type;    // Type identifier (float = 0)
-    uint32_t metric;          // Metric identifier (L2 = 0)
-    uint32_t M;               // Max degree for layers >= 1
-    uint32_t M0;              // Max degree for layer 0 (2 * M)
-    uint32_t ef_construction; // Construction candidate size
-    uint64_t seed;            // RNG seed used for construction
-    uint32_t node_count;      // Total nodes currently in the graph
-    uint32_t max_level;       // Current maximum level in graph
-    uint32_t entry_point;     // ID of the entry point node (INVALID_ID if empty)
+    uint32_t magic;           // 0x00: Magic number (0x57534E48 "HNSW" in little-endian)
+    uint32_t version;         // 0x04: Format version (currently 1)
+    uint32_t dim;             // 0x08: Vector dimension (e.g. 128)
+    uint32_t element_type;    // 0x0C: Type identifier (0 = Float32)
+    uint32_t metric;          // 0x10: Metric identifier (0 = Squared L2)
+    uint32_t M;               // 0x14: Max degree for layers >= 1
+    uint32_t M0;              // 0x18: Max degree for layer 0 (typically 2 * M)
+    uint32_t ef_construction; // 0x1C: Construction candidate pool size
+    uint64_t seed;            // 0x20: RNG seed used for construction
+    uint32_t node_count;      // 0x28: Total nodes currently in the graph
+    uint32_t max_level;       // 0x2C: Current maximum level in graph
+    uint32_t entry_point;     // 0x30: ID of the entry point node (INVALID_ID if empty)
+    uint32_t max_elements;    // 0x34: Max capacity for offset table
+    uint8_t  reserved[8];     // 0x38: Reserved / padding to reach exactly 64 bytes
 };
+static_assert(sizeof(HnswHeader) == 64, "HnswHeader must be exactly 64 bytes");
 ```
+
 
 ### Requirement R8: Deterministic Heap Comparators
 Tie-break on both `(distance, id)` so identical runs produce identical graph topology:

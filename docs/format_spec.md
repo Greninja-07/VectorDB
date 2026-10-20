@@ -37,7 +37,7 @@ The file begins with a 64-byte fixed-size header located at offset `0`.
 
 ```cpp
 struct HnswHeader {
-    uint32_t magic;           // 0x00: Magic number: 0x484E5357 ("HNSW" in ASCII)
+    uint32_t magic;           // 0x00: Magic number: 0x57534E48 (stores "HNSW" in ASCII little-endian)
     uint32_t version;         // 0x04: Format version (currently 1)
     uint32_t dim;             // 0x08: Vector dimension (e.g., 128 for SIFT)
     uint32_t element_type;    // 0x0C: Element type ID (0 = Float32)
@@ -57,7 +57,7 @@ static_assert(sizeof(HnswHeader) == 64, "HnswHeader must be exactly 64 bytes");
 
 ### Header Invariants:
 * **Empty Graph Entry Point:** When `node_count == 0`, `entry_point` must be `INVALID_ID` (`0xFFFFFFFF` / `UINT32_MAX`).
-* **Magic Number:** Must match `0x484E5357`. Any mismatch indicates file corruption.
+* **Magic Number:** Must match `0x57534E48` (stores ASCII `'H', 'N', 'S', 'W'` in little-endian order). Any mismatch indicates file corruption.
 * **Alignment:** `sizeof(HnswHeader) == 64`, aligning cleanly with `MmapArena::kAlignment = 64`.
 
 ---
