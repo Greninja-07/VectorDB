@@ -11,8 +11,8 @@ A high-performance C++20 Vector Database engine implementing memory-mapped disk 
 - **Task 1.2**: `DistanceEngine` (`include/distance_engine.hpp`, `src/distance_engine.cpp`) — SIMD-optimized squared Euclidean (L2) distance kernel utilizing 64-byte cache-line alignment, `__restrict__`, and 4-way independent accumulators.
 - **Task 2.1**: HNSW On-Disk Binary Layout (`include/hnsw_format.hpp`) — Contiguous zero-copy header, aligned offset table, and variable-length layered node records.
 - **Task 2.2**: HNSW Core Algorithms (`include/hnsw_algorithms.hpp`) — Heuristic neighbor selection (Algorithm 4), greedy multi-layer search, visited bitset tracker with O(1) generation reset, and deterministic level generation (`level = floor(-ln(U) * mL)`).
-- **Task 2.3**: `HnswIndex` Core Orchestrator & Persistence (`include/hnsw_index.hpp`, `src/hnsw_index.cpp`) — Incremental index construction, thread-safe concurrent queries, O(1) instant mmap reload in read-only mode, and robust boundary validation.
-- **Task 3**: Comprehensive GoogleTest Suite & SIFT-small Benchmark (`tests/test_hnsw.cpp`, `bench/bench_hnsw.cpp`) — 15 unit and integration tests (100% passing) and Recall vs. QPS benchmark achieving 0.998 Recall@10 at 44,000 queries/sec.
+- **Task 2.3**: `HnswIndex` Core Orchestrator & Persistence (`include/hnsw_index.hpp`, `src/hnsw_index.cpp`) — Incremental index construction, thread-safe concurrent queries, zero-copy O(1) mmap attachment with integrity validation, and persistence synchronization.
+- **Task 3**: Comprehensive GoogleTest Suite & SIFT-small Benchmark (`tests/test_hnsw.cpp`, `bench/bench_hnsw.cpp`) — 15 unit and integration tests (100% passing) and Recall vs. QPS benchmark achieving 0.9360 Recall@10 at ~44,089.5 queries/sec (and 0.9980 Recall@10 at ~14,881.1 queries/sec).
 
 ---
 
@@ -40,7 +40,7 @@ A high-performance C++20 Vector Database engine implementing memory-mapped disk 
 ### Task 2.3: Persistent HNSW Index
 - `include/hnsw_index.hpp`, `src/hnsw_index.cpp` — `HnswIndex` class managing lifecycle:
   - `create(...)`: Allocates storage, seeds RNG, sets entry points, and supports incremental vector insertion.
-  - `load(...)`: Instant O(1) index reload from disk with comprehensive corruption and bounds validation.
+  - `load(...)`: Fast zero-copy index reload featuring O(1) mmap attachment alongside integrity and bounds validation.
   - `search(...)`: High-throughput concurrent querying without locking.
   - `sync()`: Flushes graph mutations to disk.
 
@@ -86,6 +86,8 @@ A high-performance C++20 Vector Database engine implementing memory-mapped disk 
 │   ├── siftsmall_groundtruth.ivecs
 │   └── siftsmall_query.fvecs
 ├── docs
+│   ├── HNSW_IMPLEMENTATION_GUIDE.md
+│   ├── format_spec.md
 │   └── hnsw_implementation_phases.md
 ├── include
 │   ├── distance_engine.hpp
@@ -215,7 +217,7 @@ Dataset: 10000 base vectors, 100 query vectors, dim = 128
 
 >>> Building HNSW index (M=16, ef_construction=200)...
 Build finished in 1.502 s (6655.706 vectors/sec)
-Index File Size: 2.500 MB (262.144 bytes/node)
+Index File Size: 2.500 MiB (262.144 bytes/node)
 
 >>> Running warm-up pass...
 >>> Measuring brute-force flat search baseline...

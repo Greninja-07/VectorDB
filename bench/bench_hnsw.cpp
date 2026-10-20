@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
 
     std::cout << "Build finished in " << std::fixed << std::setprecision(3) << build_seconds << " s ("
               << static_cast<double>(num_base) / build_seconds << " vectors/sec)\n";
-    std::cout << "Index File Size: " << file_size / (1024 * 1024.0) << " MB ("
+    std::cout << "Index File Size: " << file_size / (1024 * 1024.0) << " MiB ("
               << static_cast<double>(file_size) / num_base << " bytes/node)\n\n";
 
     // 3. Warm-up Pass
