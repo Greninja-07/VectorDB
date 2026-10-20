@@ -18,11 +18,10 @@ This document tracks the phased implementation of the Hierarchical Navigable Sma
                                     ▼
 +--------------------------------------------------------------------------+
 | Phase 2: Algorithmic Core                                                |
-|   - random_level()                  (Deterministic exponential decay)    |
+|   - generate_random_level()         (Deterministic exponential decay)    |
 |   - greedy_descent()                (Fast upper-layer ef=1 routing)      |
 |   - search_layer()                  (Paper Algorithm 2: Beam Search)     |
 |   - select_neighbors_heuristic()   (Paper Algorithm 4: Diversity)       |
-|   - prune_connections()             (Degree capping on back-edges)       |
 +--------------------------------------------------------------------------+
                                     │
                                     ▼
@@ -32,7 +31,6 @@ This document tracks the phased implementation of the Hierarchical Navigable Sma
 |   - HnswIndex::add()                (Paper Algorithm 1: Insertion)       |
 |   - HnswIndex::search()             (Paper Algorithm 5: K-NN Query)      |
 |   - HnswIndex::create() & load()    (O(1) reload without rebuilding)     |
-|   - End-to-End Validation           (SIFT1M Recall@10 >= 0.95 & QPS)     |
 +--------------------------------------------------------------------------+
 ```
 

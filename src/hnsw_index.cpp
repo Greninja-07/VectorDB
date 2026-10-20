@@ -4,21 +4,22 @@
 #include <cassert>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 
 namespace hnsw {
 
-HnswIndex::HnswIndex(MmapArena arena, VectorProvider vector_provider)
-    : arena_(std::move(arena)), get_vector_(std::move(vector_provider)) {
+HnswIndex::HnswIndex(MmapArena arena, VectorProvider vector_provider, bool read_only)
+    : arena_(std::move(arena)), get_vector_(std::move(vector_provider)), read_only_(read_only) {
     init_pointers();
+    m_L_ = 1.0 / std::log(static_cast<double>(header_->M));
+    rng_.seed(header_->seed);
+    visited_.resize(header_->max_elements);
 }
 
 void HnswIndex::init_pointers() {
     header_ = reinterpret_cast<HnswHeader*>(arena_.data());
     offset_table_ = reinterpret_cast<uint64_t*>(arena_.data() + sizeof(HnswHeader));
-
-    m_L_ = 1.0 / std::log(static_cast<double>(header_->M));
-    rng_.seed(header_->seed);
 
     size_t table_bytes = sizeof(HnswHeader) + sizeof(uint64_t) * header_->max_elements;
     size_t table_end = MmapArena::align_up(table_bytes, 64);
@@ -32,8 +33,6 @@ void HnswIndex::init_pointers() {
         size_t last_size = compute_node_size(last_view.max_level(), header_->M, header_->M0);
         next_node_offset_ = last_off + last_size;
     }
-
-    visited_.resize(header_->max_elements);
 }
 
 HnswIndex HnswIndex::create(
@@ -45,6 +44,19 @@ HnswIndex HnswIndex::create(
     uint32_t ef_construction,
     uint64_t seed)
 {
+    if (dim == 0) {
+        throw std::invalid_argument("HNSW dimension must be greater than 0");
+    }
+    if (max_elements == 0) {
+        throw std::invalid_argument("HNSW max_elements must be greater than 0");
+    }
+    if (M < 2) {
+        throw std::invalid_argument("HNSW M must be at least 2");
+    }
+    if (!vector_provider) {
+        throw std::invalid_argument("HNSW vector_provider cannot be null");
+    }
+
     size_t table_bytes = sizeof(HnswHeader) + sizeof(uint64_t) * max_elements;
     size_t initial_bytes = MmapArena::align_up(table_bytes, 4096);
 
@@ -67,7 +79,7 @@ HnswIndex HnswIndex::create(
     hdr->max_elements = max_elements;
 
     arena.sync();
-    return HnswIndex(std::move(arena), std::move(vector_provider));
+    return HnswIndex(std::move(arena), std::move(vector_provider), /*read_only=*/false);
 }
 
 HnswIndex HnswIndex::load(
@@ -75,7 +87,23 @@ HnswIndex HnswIndex::load(
     VectorProvider vector_provider,
     bool read_only)
 {
-    MmapArena arena(path, 0, read_only);
+    if (!vector_provider) {
+        throw std::invalid_argument("HNSW vector_provider cannot be null");
+    }
+
+    size_t initial_cap = 0;
+    if (!read_only) {
+        std::error_code ec;
+        uintmax_t sz = std::filesystem::file_size(path, ec);
+        initial_cap = (!ec && sz > 0) ? static_cast<size_t>(sz) : 4096;
+    }
+
+    MmapArena arena(path, initial_cap, read_only);
+
+    if (arena.capacity() < sizeof(HnswHeader)) {
+        throw std::runtime_error("Corrupted HNSW file: size smaller than HnswHeader");
+    }
+
     const HnswHeader* hdr = reinterpret_cast<const HnswHeader*>(arena.data());
 
     if (hdr->magic != HNSW_MAGIC) {
@@ -84,8 +112,42 @@ HnswIndex HnswIndex::load(
     if (hdr->version != HNSW_VERSION) {
         throw std::runtime_error("Unsupported HNSW format version");
     }
+    if (hdr->dim == 0) {
+        throw std::runtime_error("Invalid HNSW file: dimension is 0");
+    }
+    if (hdr->max_elements == 0) {
+        throw std::runtime_error("Invalid HNSW file: max_elements is 0");
+    }
+    if (hdr->M < 2) {
+        throw std::runtime_error("Invalid HNSW file: M is less than 2");
+    }
 
-    return HnswIndex(std::move(arena), std::move(vector_provider));
+    size_t min_table_bytes = sizeof(HnswHeader) + sizeof(uint64_t) * static_cast<size_t>(hdr->max_elements);
+    if (arena.capacity() < min_table_bytes) {
+        throw std::runtime_error("Corrupted HNSW file: size smaller than header + offset table");
+    }
+
+    if (hdr->node_count > hdr->max_elements) {
+        throw std::runtime_error("Corrupted HNSW file: node_count exceeds max_elements");
+    }
+
+    if (hdr->node_count > 0) {
+        const uint64_t* offsets = reinterpret_cast<const uint64_t*>(arena.data() + sizeof(HnswHeader));
+        uint32_t last_id = hdr->node_count - 1;
+        uint64_t last_off = offsets[last_id];
+
+        if (last_off + sizeof(uint32_t) > arena.capacity()) {
+            throw std::runtime_error("Corrupted HNSW file: last node offset extends past file bounds");
+        }
+
+        NodeView last_view(const_cast<char*>(arena.data()) + last_off, hdr->M, hdr->M0);
+        size_t last_size = compute_node_size(last_view.max_level(), hdr->M, hdr->M0);
+        if (last_off + last_size > arena.capacity()) {
+            throw std::runtime_error("Corrupted HNSW file: last node record extends past file bounds");
+        }
+    }
+
+    return HnswIndex(std::move(arena), std::move(vector_provider), read_only);
 }
 
 NodeView HnswIndex::get_node_view(uint32_t node_id) const {
@@ -130,8 +192,15 @@ void HnswIndex::re_prune_node(uint32_t node_id, uint32_t layer, uint32_t extra_i
 }
 
 void HnswIndex::add(uint32_t node_id) {
-    assert(node_id == header_->node_count && "Nodes must be inserted in dense sequential order (R1)");
-    assert(node_id < header_->max_elements && "Exceeded max_elements capacity");
+    if (read_only_) {
+        throw std::logic_error("Cannot add vectors to a read-only HNSW index");
+    }
+    if (node_id != header_->node_count) {
+        throw std::logic_error("Nodes must be inserted in dense sequential order (node_id != node_count)");
+    }
+    if (node_id >= header_->max_elements) {
+        throw std::out_of_range("node_id exceeds index max_elements capacity");
+    }
 
     uint32_t node_level = generate_random_level(rng_, m_L_);
     size_t node_size = compute_node_size(node_level, header_->M, header_->M0);
@@ -201,9 +270,8 @@ void HnswIndex::add(uint32_t node_id) {
             dist_between
         );
 
-        NodeView current_node_view = get_node_view(node_id);
         for (uint32_t nbr : chosen) {
-            current_node_view.add_neighbor(layer, nbr);
+            new_view.add_neighbor(layer, nbr);
         }
 
         for (uint32_t nbr : chosen) {
@@ -268,12 +336,18 @@ SearchResult HnswIndex::search(const float* query_vec, size_t k, size_t ef_searc
         curr_ep = greedy_descent(curr_ep, header_->max_level, 0, dist_to_q, get_nbrs);
     }
 
+    // Thread-local VisitedTracker to ensure search() is thread-safe for concurrent readers
+    thread_local VisitedTracker tls_visited;
+    if (tls_visited.capacity() < header_->max_elements) {
+        tls_visited.resize(header_->max_elements);
+    }
+
     size_t ef = std::max(ef_search, k);
     MaxCandidateHeap W = search_layer(
         std::span(&curr_ep, 1),
         ef,
         0,
-        visited_,
+        tls_visited,
         dist_to_q,
         get_nbrs
     );
@@ -294,7 +368,11 @@ SearchResult HnswIndex::search(const float* query_vec, size_t k, size_t ef_searc
 }
 
 NeighborRange HnswIndex::neighbors(uint32_t node_id, uint32_t layer) const {
-    return get_node_view(node_id).neighbors_range(layer);
+    NodeView view = get_node_view(node_id);
+    if (layer > view.max_level()) {
+        return NeighborRange();
+    }
+    return view.neighbors_range(layer);
 }
 
 const HnswHeader& HnswIndex::header() const noexcept {

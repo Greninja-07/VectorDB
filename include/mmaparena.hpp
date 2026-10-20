@@ -90,6 +90,7 @@ public:
     void sync();
 
     size_t capacity() const;
+    bool is_read_only() const noexcept { return read_only_; }
 
 private:
     void release() noexcept;  // unmap + close, used by destructor and move-assign

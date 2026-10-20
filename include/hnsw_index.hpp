@@ -36,16 +36,21 @@ public:
 
     void add(uint32_t node_id);
 
+    // Thread-safety:
+    // - search() is thread-safe for concurrent read queries.
+    // - add() mutates internal graph structures and requires external synchronization (single writer).
     SearchResult search(const float* query_vec, size_t k, size_t ef_search) const;
 
     NeighborRange neighbors(uint32_t node_id, uint32_t layer) const;
 
     const HnswHeader& header() const noexcept;
 
+    bool is_read_only() const noexcept { return read_only_; }
+
     void sync();
 
 private:
-    HnswIndex(MmapArena arena, VectorProvider vector_provider);
+    HnswIndex(MmapArena arena, VectorProvider vector_provider, bool read_only = false);
 
     void init_pointers();
     NodeView get_node_view(uint32_t node_id) const;
@@ -57,10 +62,11 @@ private:
     HnswHeader* header_{nullptr};
     uint64_t* offset_table_{nullptr};
     uint64_t next_node_offset_{0};
+    bool read_only_{false};
 
     std::mt19937_64 rng_;
     double m_L_{0.0};
-    mutable VisitedTracker visited_;
+    VisitedTracker visited_;
 };
 
 } // namespace hnsw
