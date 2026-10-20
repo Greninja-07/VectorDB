@@ -264,9 +264,12 @@ private:
 
 class HnswIntegrationTest : public ::testing::Test {
 protected:
-    std::string test_path_ = "/tmp/test_hnsw_integration.bin";
+    std::string test_path_;
 
     void SetUp() override {
+        const auto* const test_info = ::testing::UnitTest::GetInstance()->current_test_info();
+        std::string filename = std::string(test_info->test_suite_name()) + "_" + test_info->name() + ".bin";
+        test_path_ = (std::filesystem::path(::testing::TempDir()) / filename).string();
         std::remove(test_path_.c_str());
     }
 
@@ -513,11 +516,35 @@ TEST_F(HnswIntegrationTest, ParameterValidationCreateAndLoad) {
         std::invalid_argument
     );
 
-    // null provider
+    // null provider on create
     EXPECT_THROW(
         HnswIndex::create(test_path_, 16, 100, nullptr),
         std::invalid_argument
     );
+
+    // null provider on load
+    EXPECT_THROW(
+        HnswIndex::load(test_path_, nullptr),
+        std::invalid_argument
+    );
+
+    // load nonexistent file in writable mode
+    EXPECT_THROW(
+        HnswIndex::load(test_path_ + "_nonexistent", [&](uint32_t id) { return dataset.get(id); }, /*read_only=*/false),
+        std::runtime_error
+    );
+
+    // load empty file in writable mode
+    std::string empty_path = test_path_ + "_empty";
+    FILE* fp = std::fopen(empty_path.c_str(), "wb");
+    if (fp) {
+        std::fclose(fp);
+        EXPECT_THROW(
+            HnswIndex::load(empty_path, [&](uint32_t id) { return dataset.get(id); }, /*read_only=*/false),
+            std::runtime_error
+        );
+        std::remove(empty_path.c_str());
+    }
 }
 
 TEST_F(HnswIntegrationTest, AddRuntimeExceptionsAndReadOnlyEnforcement) {

@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if (MSVC)
     add_compile_options(/arch:AVX2 /O2)
 else()
-    add_compile_options(-mavx2 -mfma)
+    add_compile_options(-mavx2 -mfma -O3)
 endif()
 
 include_directories(include)
@@ -48,6 +48,8 @@ add_executable(test_hnsw
     src/distance_engine.cpp
 )
 target_link_libraries(test_hnsw PRIVATE gtest_main)
+include(GoogleTest)
+gtest_discover_tests(test_hnsw)
 
 # Existing Distance Benchmark
 add_executable(bench_distance

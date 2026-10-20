@@ -95,7 +95,13 @@ HnswIndex HnswIndex::load(
     if (!read_only) {
         std::error_code ec;
         uintmax_t sz = std::filesystem::file_size(path, ec);
-        initial_cap = (!ec && sz > 0) ? static_cast<size_t>(sz) : 4096;
+        if (ec) {
+            throw std::runtime_error("Failed to load HNSW index: file does not exist or cannot be accessed");
+        }
+        if (sz == 0) {
+            throw std::runtime_error("Failed to load HNSW index: file is empty");
+        }
+        initial_cap = static_cast<size_t>(sz);
     }
 
     MmapArena arena(path, initial_cap, read_only);
@@ -121,9 +127,12 @@ HnswIndex HnswIndex::load(
     if (hdr->M < 2) {
         throw std::runtime_error("Invalid HNSW file: M is less than 2");
     }
+    if (hdr->M0 == 0) {
+        throw std::runtime_error("Invalid HNSW file: M0 is 0");
+    }
 
-    size_t min_table_bytes = sizeof(HnswHeader) + sizeof(uint64_t) * static_cast<size_t>(hdr->max_elements);
-    if (arena.capacity() < min_table_bytes) {
+    size_t table_bytes = sizeof(HnswHeader) + sizeof(uint64_t) * static_cast<size_t>(hdr->max_elements);
+    if (arena.capacity() < table_bytes) {
         throw std::runtime_error("Corrupted HNSW file: size smaller than header + offset table");
     }
 
@@ -132,17 +141,25 @@ HnswIndex HnswIndex::load(
     }
 
     if (hdr->node_count > 0) {
+        if (hdr->entry_point >= hdr->node_count) {
+            throw std::runtime_error("Corrupted HNSW file: entry_point out of range");
+        }
+
+        size_t table_end = MmapArena::align_up(table_bytes, 64);
         const uint64_t* offsets = reinterpret_cast<const uint64_t*>(arena.data() + sizeof(HnswHeader));
         uint32_t last_id = hdr->node_count - 1;
         uint64_t last_off = offsets[last_id];
 
-        if (last_off + sizeof(uint32_t) > arena.capacity()) {
+        if (last_off < table_end) {
+            throw std::runtime_error("Corrupted HNSW file: last node offset is before offset table end");
+        }
+        if (last_off > arena.capacity() - sizeof(uint32_t)) {
             throw std::runtime_error("Corrupted HNSW file: last node offset extends past file bounds");
         }
 
         NodeView last_view(const_cast<char*>(arena.data()) + last_off, hdr->M, hdr->M0);
         size_t last_size = compute_node_size(last_view.max_level(), hdr->M, hdr->M0);
-        if (last_off + last_size > arena.capacity()) {
+        if (last_size > arena.capacity() - last_off) {
             throw std::runtime_error("Corrupted HNSW file: last node record extends past file bounds");
         }
     }

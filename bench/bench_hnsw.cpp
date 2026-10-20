@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <random>
 #include <string>
 #include <vector>
@@ -118,9 +119,12 @@ int main(int argc, char** argv) {
     size_t aligned_bytes = ((total_bytes + DistanceEngine::kAssumedAlignment - 1) /
                             DistanceEngine::kAssumedAlignment) * DistanceEngine::kAssumedAlignment;
 
-    std::unique_ptr<float[], void(*)(void*)> aligned_base(
-        static_cast<float*>(std::aligned_alloc(DistanceEngine::kAssumedAlignment, aligned_bytes)),
-        std::free
+    auto aligned_deleter = [](float* p) {
+        ::operator delete[](p, std::align_val_t{DistanceEngine::kAssumedAlignment});
+    };
+    std::unique_ptr<float[], decltype(aligned_deleter)> aligned_base(
+        static_cast<float*>(::operator new[](aligned_bytes, std::align_val_t{DistanceEngine::kAssumedAlignment})),
+        aligned_deleter
     );
     std::memset(aligned_base.get(), 0, aligned_bytes);
 
