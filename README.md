@@ -32,6 +32,8 @@ A high-performance C++20 Vector Database engine implementing memory-mapped disk 
 
 ### Task 2.1: HNSW Binary Storage Format
 - `include/hnsw_format.hpp` — 64-byte `HnswHeader` (`magic`, `version`, `dim`, `M`, `M0`, `entry_point`), 64-byte aligned offset table, and `NodeView` for zero-copy read/write access to variable-sized layered nodes directly within the mmap buffer.
+- `docs/format_spec.md` — Binary file format specification for on-disk persistence.
+- `docs/design_notes.md` — Architectural trade-offs, crash semantics, and system design justifications.
 
 ### Task 2.2: Core HNSW Graph Algorithms
 - `include/hnsw_types.hpp` — `Candidate` struct with deterministic tie-breaking, `SearchResult`, and `CandidateMinHeap` / `CandidateMaxHeap`.
@@ -87,6 +89,7 @@ A high-performance C++20 Vector Database engine implementing memory-mapped disk 
 │   └── siftsmall_query.fvecs
 ├── docs
 │   ├── HNSW_IMPLEMENTATION_GUIDE.md
+│   ├── design_notes.md
 │   ├── format_spec.md
 │   └── hnsw_implementation_phases.md
 ├── include
