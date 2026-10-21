@@ -54,14 +54,16 @@ HNSW nodes span a variable number of layers. Rather than allocating fixed-size r
 * **Section 2: Layer 0 Connectivity Block:** `uint32_t degree` followed by `M0 * sizeof(uint32_t)` neighbor slots.
 * **Section 3: Upper Layer Blocks (Layers 1 to L):** Repeated `L` times: `uint32_t degree` followed by `M * sizeof(uint32_t)` neighbor slots.
 
-To locate a node's neighbor list at layer `l` in **O(1) time**, we use deterministic pointer arithmetic from the start of the node's memory buffer:
-* For **Layer 0**:
+To locate a node's layer block and neighbor list at layer `l` in **O(1) time**, we use deterministic pointer arithmetic from the start of the node's memory buffer:
+* **Layer 0 Block (starts at `degree`):**
   ```text
-  offset_l0 = 4 (skips max_level)
+  block_offset_0 = 4                          // skips 4-byte max_level; points to degree
+  neighbors_offset_0 = block_offset_0 + 4      // points to first neighbor ID (offset 8)
   ```
-* For any **Upper Layer `l` (1 <= l <= L)**:
+* **Upper Layer Block (starts at `degree` for 1 <= l <= L):**
   ```text
-  offset_l = 4 + (4 + 4 * M0) + (l - 1) * (4 + 4 * M)
+  block_offset_l = 4 + (4 + 4 * M0) + (l - 1) * (4 + 4 * M)   // points to layer l degree
+  neighbors_offset_l = block_offset_l + 4      // points to first neighbor ID of layer l
   ```
 
 ### Mathematical Bytes-Per-Node Formula
@@ -78,7 +80,7 @@ With default parameters (`M = 16`, `M0 = 32`):
 * **Level 1 Node:** `136 + 68` = **204 bytes** (represents ~5.86% of all nodes)
 * **Level 2 Node:** `136 + 2 * 68` = **272 bytes** (represents ~0.39% of all nodes)
 
-The expected average size across a Poisson-distributed graph is **~140.5 bytes/node**, achieving an ~8x memory saving compared to static 16-layer padding (~1,156 bytes/node).
+The expected average size across a geometrically distributed graph is **~140.5 bytes/node**, achieving an ~8x memory saving compared to static 16-layer padding (~1,156 bytes/node).
 
 ---
 
@@ -131,7 +133,7 @@ level = floor(-ln(U) * mL)    where mL = 1 / ln(M)
 ```
 
 * **Persistence:** The assigned level is written permanently into the node's record header (`max_level`) in mapped storage. When an existing index is reopened from disk via `load()`, node levels are preserved with zero recomputation.
-* **Strict Determinism:** Level generation uses `std::mt19937_64` seeded with the integer seed stored in `HnswHeader`. Given identical seeds and insertion orders, level assignments and graph topology are 100% bit-identical.
+* **Scope of Determinism:** Level generation uses `std::mt19937_64` seeded with the integer seed stored in `HnswHeader`. Within a fixed hardware architecture and toolchain environment (where floating-point FMA contractions, standard library `std::uniform_real_distribution` implementations, and tie-breaking arithmetic are identical), the resulting level assignments and graph topology are strictly bit-identical for the same seed and insertion order. Across different platforms, compilers, or SIMD vectorization paths, subtle differences in IEEE-754 rounding and standard library distributions may yield divergent floating-point values or tie-break sequences.
 
 ---
 
@@ -150,16 +152,16 @@ Incremental graph updates follow a strict write pipeline designed to preserve in
    - Write forward edges from `node_id` into its newly allocated record.
    - Write reciprocal back-edges into each neighbor's edge list (pruning via heuristic if neighbor degree exceeds `M` or `M0`).
 6. **Entry Point Update:** If `L > header->max_level`, update `header->entry_point = node_id` and `header->max_level = L`.
-7. **Commit Barrier (`node_count` Increment):** Atomically increment `header->node_count`.
-8. **Storage Sync:** Periodically invoke `msync()` or on caller demand via `index.sync()`.
+7. **In-Memory Visibility Barrier (`node_count` Increment):** Increment `header->node_count`, making the newly wired node visible to concurrent search readers.
+8. **Storage Durability Sync:** Invoke `msync()` to flush dirty OS page-cache pages to disk. To guarantee crash durability, data pages (new node records, updated neighbor edge lists, and the offset table) must be committed before the header page containing the updated `node_count` is flushed.
 
-### Post-Commit Invariant: What a Mid-Add Crash Leaves Behind
-The critical synchronization point is `header->node_count`:
-* All graph queries, bounds checks, and index validators strictly treat nodes with `id >= header->node_count` as non-existent.
-* **If a crash occurs before step 7:**
-  - The arena may contain uncommitted record bytes at its tail and potentially partial back-edges in existing nodes.
-  - However, because `header->node_count` was not incremented, subsequent loads will ignore the tail data. Any back-edge referencing the uncommitted ID is caught and rejected by boundary validation checks (`neighbor_id < node_count`).
-* **Clean Recovery:** On reload, the storage engine detects that `node_count` is consistent with the validated header, preventing undefined behavior or memory corruption.
+### Durability, Crash Semantics, and Recovery Guarantees
+Operating systems flush memory-mapped dirty pages asynchronously and out-of-order. Therefore, the in-memory increment of `header->node_count` is an in-memory visibility barrier, not a standalone durable commit barrier across sudden power loss:
+* **Process Crash / Termination (Graceful OS State):** If the process terminates unexpectedly while the OS kernel remains alive, dirty pages in the OS page cache remain coherent. Readers or subsequent processes opening the file observe consistent graph state governed by `header->node_count`; trailing unindexed bytes are ignored.
+* **Sudden Power Loss / Host Failure:** If power is cut before an ordered `msync()` completes:
+  - An updated `header->node_count` could be flushed while underlying node records or reciprocal back-edges remain unflushed, or vice versa.
+  - **Durability Requirement:** To prevent corruption across host failures without a separate write-ahead log (WAL), the engine requires data-before-header durability ordering: `msync()` on the record and offset table byte ranges must complete before `msync()` on the 64-byte `HnswHeader`.
+  - **Recovery & Validation:** On startup, `HnswIndex::load()` executes structural integrity checks: verifying header fields, validating offset table ranges, ensuring `node_count` records reside inside file bounds, and flagging or pruning reciprocal edges that point to node IDs `>= node_count`.
 
 ---
 
