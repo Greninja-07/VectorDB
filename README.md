@@ -13,51 +13,127 @@ A high-performance C++20 Vector Database engine implementing memory-mapped disk 
 - **Task 2.2**: HNSW Core Algorithms (`include/hnsw_algorithms.hpp`) — Heuristic neighbor selection (Algorithm 4), greedy multi-layer search, visited bitset tracker with O(1) generation reset, and deterministic level generation (`level = floor(-ln(U) * mL)`).
 - **Task 2.3**: `HnswIndex` Core Orchestrator & Persistence (`include/hnsw_index.hpp`, `src/hnsw_index.cpp`) — Incremental index construction, thread-safe concurrent queries, zero-copy O(1) mmap attachment with integrity validation, and persistence synchronization.
 - **Task 3**: GoogleTest Suite & SIFT-small Benchmark (`tests/test_hnsw.cpp`, `bench/bench_hnsw.cpp`) — 15 unit and integration tests (100% passing) and Recall vs. QPS benchmark achieving 0.9980 Recall@10 at ~14,881 queries/sec on SIFT-small.
-- **Module 8**: Collections & Error Handling (`include/vectordb.hpp`, `include/collection.hpp`, `include/vector_store.hpp`, `include/errors.hpp`, `include/distance_metrics.hpp`) — Top-level database managing independent collections with runtime dimensionality and metric dispatch, directory-based discovery, `shared_ptr` lifecycle invalidation, RAII partial-failure rollback, and a typed `VectorDBException` hierarchy (17 new GoogleTests, 100% passing).
+- **Module 8**: Collections & Unified Error Handling (`include/vectordb.hpp`, `include/collection.hpp`, `include/vector_store.hpp`, `include/errors.hpp`, `include/distance_metrics.hpp`) — Top-level database managing independent collections with runtime dimensionality and metric dispatch, directory-based discovery, `shared_ptr` lifecycle invalidation, RAII partial-failure rollback, and a typed `VectorDBException` hierarchy (17 new GoogleTests, 100% passing).
 
 ---
 
-## What Each Task Added
+## On-Disk Directory Architecture
 
-### Task 0: Dataset I/O & Exact Ground-Truth Baseline
-- `include/types.hpp` — `VectorRecord<T>` and `Metadata` data structures.
-- `include/vector_io.hpp` — Binary loader for `.fvecs` (vectors) and `.ivecs` (ground truth indices).
-- `include/flat_search.hpp` — Exact brute-force kNN using a bounded max-heap, providing ground-truth verification for recall calculation.
+VectorDB stores collections in a clean, self-contained directory layout without a central manifest file to eliminate corruption risks:
 
-### Task 1.1: Memory-Mapped Disk Storage
-- `include/mmaparena.hpp`, `src/mmaparena.cpp` — Encapsulates `mmap`, `mremap`, `msync`, and file descriptors with POSIX `O_CLOEXEC`. Supports dynamic capacity resizing, persistence synchronization, and zero-copy read-only attachments.
+```text
+my_database/                         ← VectorDB root path
+├── faces/                           ← Collection "faces" (dim=128, L2)
+│   ├── vectors.vdb                  ← MmapArena: 64-byte aligned vector coordinates
+│   └── graph.hnsw                   ← MmapArena: persistent HNSW graph topology
+└── products/                        ← Collection "products" (dim=768, L2)
+    ├── vectors.vdb
+    └── graph.hnsw
+```
 
-### Task 1.2: SIMD Distance Engine
-- `include/distance_engine.hpp`, `src/distance_engine.cpp` — Squared L2 distance engine. Exploits compiler auto-vectorization under `-mavx2 -mfma -O3` using `std::assume_aligned<64>`, `__restrict__` no-alias pointers, and 4 parallel accumulator chains with clean remainder handling.
-- `bench/bench_distance.cpp` — Microbenchmark evaluating engine throughput vs. naive scalar loops across dimensions 128, 768, and 1536.
+- **Zero-Manifest Discovery**: On `VectorDB::open()`, the database scans subdirectories. Each collection's `vectors.vdb` contains a 64-byte self-describing header (`CollectionHeader`) detailing dimensionality, metric, count, and stride.
+- **Fault-Tolerant Scanning**: If a collection subdirectory is corrupted or missing files, `VectorDB::open()` logs a warning and skips it without crashing the entire database.
+- **Atomic Rollback on Creation**: If creation fails halfway (e.g. disk full), an RAII `DirCleanupGuard` cleans up all partially written files and directories, leaving zero leftover state.
 
-### Task 2.1: HNSW Binary Storage Format
-- `include/hnsw_format.hpp` — 64-byte `HnswHeader` (`magic`, `version`, `dim`, `M`, `M0`, `entry_point`), 64-byte aligned offset table, and `NodeView` for zero-copy read/write access to variable-sized layered nodes directly within the mmap buffer.
-- `docs/format_spec.md` — Binary file format specification for on-disk persistence.
-- `docs/design_notes.md` — Architectural trade-offs, crash semantics, and system design justifications.
+---
 
-### Task 2.2: Core HNSW Graph Algorithms
-- `include/hnsw_types.hpp` — `Candidate` struct with deterministic tie-breaking, `SearchResult`, and `CandidateMinHeap` / `CandidateMaxHeap`.
-- `include/hnsw_algorithms.hpp` — Heuristic neighbor pruning (`select_neighbors_heuristic`), greedy layer descent (`search_layer`), bidirectional edge linking, and `VisitedTracker` with generation-based O(1) resets.
+## C++ API Usage Examples
 
-### Task 2.3: Persistent HNSW Index
-- `include/hnsw_index.hpp`, `src/hnsw_index.cpp` — `HnswIndex` class managing lifecycle:
-  - `create(...)`: Allocates storage, seeds RNG, sets entry points, and supports incremental vector insertion.
-  - `load(...)`: Fast zero-copy index reload featuring O(1) mmap attachment alongside integrity and bounds validation.
-  - `search(...)`: High-throughput concurrent querying without locking.
-  - `sync()`: Flushes graph mutations to disk.
+### 1. Initializing the Database & Creating Collections
+```cpp
+#include "vectordb.hpp"
+#include <iostream>
 
-### Task 3: Test Suite & Benchmark Harness
-- `tests/test_hnsw.cpp` — GoogleTest suite containing 15 comprehensive unit and integration tests covering candidate ordering, O(1) resets, format sizing, graph invariants, persistence round-trips, strict determinism, thread safety, and SIFT-small verification.
-- `bench/bench_hnsw.cpp` — Benchmark tool that measures index construction throughput, baseline flat search, and sweeps `ef_search` to output Recall@10, QPS, latency percentiles, and speedup ratios.
+using namespace vectordb;
 
-### Module 8: Collections & Unified Error Handling
-- `include/errors.hpp` — Hierarchical `VectorDBException` base class and specific exception types (`CollectionAlreadyExists`, `CollectionNotFound`, `CollectionDropped`, `DimensionMismatch`, `CorruptFile`, `StorageError`, `InvalidArgument`, `IndexError`).
-- `include/distance_metrics.hpp` — `DistanceMetric` enum, function pointer dispatch, and case-insensitive metric parsing.
-- `include/vector_store.hpp`, `src/vector_store.cpp` — Runtime-dimensioned 64-byte cache-line aligned vector storage arena (`vectors.vdb`) with self-describing 64-byte `CollectionHeader`.
-- `include/collection.hpp`, `src/collection.cpp` — Collection orchestrator combining `VectorStore` and `HnswIndex` into an isolated dataset unit with RAII rollback on creation failure and `mark_dropped()` lifetime safety.
-- `include/vectordb.hpp`, `src/vectordb.cpp` — Top-level database manager providing collection creation, directory-based discovery, persistent reloads, metadata listing, and collection drops.
-- `tests/test_collections.cpp`, `tests/test_vectordb.cpp` — 17 unit and integration tests validating collection operations, cross-collection isolation, drop semantics, corrupted directory resilience, and parameter checking.
+int main() {
+    // Open or create a database instance
+    auto db = VectorDB::open("my_database");
+
+    // Create collections with independent dimensions & metrics
+    auto faces = db.create_collection("faces", 128, DistanceMetric::L2Squared, 50000);
+    auto products = db.create_collection("products", 768, DistanceMetric::L2Squared, 100000);
+
+    // List all active collections
+    for (const auto& info : db.list_collections()) {
+        std::cout << "Collection: " << info.name 
+                  << " | Dim: " << info.dim 
+                  << " | Vectors: " << info.vector_count << "\n";
+    }
+}
+```
+
+### 2. Ingesting & Searching Vectors
+```cpp
+// Ingest vectors sequentially into a collection
+std::vector<float> face_vec(128, 0.5f);
+faces->add(0, face_vec);
+
+// Search top-k nearest neighbors
+std::vector<float> query_vec(128, 0.52f);
+size_t k = 10;
+size_t ef_search = 50;
+
+hnsw::SearchResult result = faces->search(query_vec, k, ef_search);
+for (const auto& match : result.matches) {
+    std::cout << "Match ID: " << match.id << ", Distance: " << match.distance << "\n";
+}
+
+// Persist mutations to disk
+faces->sync();
+```
+
+### 3. Handling Errors Deliberately
+VectorDB provides typed exceptions inheriting from `VectorDBException`:
+```cpp
+try {
+    // Attempting to insert wrong dimensions
+    std::vector<float> bad_vec(64, 1.0f);
+    faces->add(1, bad_vec); // throws DimensionMismatch
+} catch (const DimensionMismatch& ex) {
+    std::cerr << "Dimension error: expected " << ex.expected_dim() 
+              << ", got " << ex.actual_dim() << "\n";
+} catch (const CollectionAlreadyExists& ex) {
+    std::cerr << "Collection already exists!\n";
+} catch (const CollectionNotFound& ex) {
+    std::cerr << "Collection not found!\n";
+} catch (const VectorDBException& ex) {
+    std::cerr << "VectorDB error: " << ex.what() << "\n";
+}
+```
+
+### 4. Dropping Collections & Safe Reference Invalidation
+```cpp
+// Drop collection from database
+db.drop_collection("faces");
+
+// If a caller still holds a shared_ptr, operations safely throw CollectionDropped
+try {
+    faces->add(1, face_vec);
+} catch (const CollectionDropped& ex) {
+    std::cout << "Safe: operation rejected because collection was dropped.\n";
+}
+```
+
+---
+
+## Exception Hierarchy
+
+All failure modes in VectorDB are handled via a typed C++ exception hierarchy rooted at `VectorDBException`:
+
+```
+std::exception
+  └── std::runtime_error
+        └── VectorDBException
+              ├── CollectionAlreadyExists   (Creating duplicate collection)
+              ├── CollectionNotFound        (Opening or dropping nonexistent collection)
+              ├── CollectionDropped         (Operating on a dropped collection handle)
+              ├── DimensionMismatch         (Vector/query size != collection dim)
+              ├── CorruptFile               (Invalid magic, bad header, truncated file)
+              ├── StorageError              (I/O, mmap, ftruncate, filesystem failure)
+              ├── InvalidArgument          (Empty names, dim=0, unsupported metrics)
+              └── IndexError                (Out-of-order adds, capacity overflow, read-only)
+```
 
 ---
 
@@ -193,4 +269,52 @@ Running from the project root ensures automated discovery of the SIFT-small data
 ```bash
 ./build/test_mmap_unit
 ./build/test_distance_engine
+```
+
+---
+
+## Running Benchmarks
+
+### 1. HNSW Recall vs. QPS Benchmark
+Measures index build speed, baseline flat search, and sweeps `ef_search` (10 to 400) to measure recall, throughput, and latencies:
+
+```bash
+./build/bench_hnsw
+```
+
+*Example Output on SIFT-small (10,000 vectors, 128 dimensions):*
+```text
+=================================================================
+               VectorDB HNSW Benchmark Suite                    
+=================================================================
+[INFO] Loading SIFT-small dataset from data...
+Dataset: 10000 base vectors, 100 query vectors, dim = 128
+
+>>> Building HNSW index (M=16, ef_construction=200)...
+Build finished in 1.502 s (6655.706 vectors/sec)
+Index File Size: 2.500 MiB (262.144 bytes/node)
+
+>>> Running warm-up pass...
+>>> Measuring brute-force flat search baseline...
+Flat Search QPS: 2685.3 queries/sec
+
+>>> Sweeping ef_search to evaluate Recall vs. QPS:
+---------------------------------------------------------------------------------------------------------
+| ef_search | Recall@10 | QPS (queries/s) | Speedup vs Flat | Median Lat (us) | p99 Lat (us) | Avg Dist Comps |
+---------------------------------------------------------------------------------------------------------
+|        10 |    0.9360 |         44089.5 |          16.4x |            20.5 |         64.9 |          208.8 |
+|        20 |    0.9780 |         36988.7 |          13.8x |            24.6 |         62.8 |          311.0 |
+|        40 |    0.9970 |         24728.1 |           9.2x |            40.0 |         66.7 |          493.3 |
+|        80 |    0.9980 |         14881.1 |           5.5x |            67.0 |        136.8 |          782.6 |
+|       120 |    1.0000 |         10967.4 |           4.1x |            88.8 |        180.4 |         1015.8 |
+|       200 |    1.0000 |          8163.5 |           3.0x |           125.7 |        204.0 |         1390.6 |
+|       400 |    1.0000 |          3995.8 |           1.5x |           239.6 |        553.1 |         2078.0 |
+---------------------------------------------------------------------------------------------------------
+```
+
+### 2. Raw SIMD Distance Benchmark
+Compares the AVX2-vectorized distance engine against a non-vectorized scalar reference:
+
+```bash
+./build/bench_distance
 ```
