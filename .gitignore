@@ -43,6 +43,7 @@
 build/
 Build/
 build-*/
+build_wsl/
 
 # CMake generated files
 CMakeFiles/
@@ -80,4 +81,4 @@ Tasks
 # Agent and IDE files
 .agents/
 .mcp.json
-GEMINI.md
+GEMINI.md

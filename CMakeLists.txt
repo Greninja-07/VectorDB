@@ -25,6 +25,10 @@ enable_testing()
 # The Main Engine Executable
 add_executable(vector_db
     src/main.cpp
+    src/vectordb.cpp
+    src/collection.cpp
+    src/vector_store.cpp
+    src/hnsw_index.cpp
     src/mmaparena.cpp
     src/distance_engine.cpp
 )
@@ -40,7 +44,7 @@ add_executable(test_distance_engine
     src/distance_engine.cpp
 )
 
-# New HNSW Comprehensive Unit & Integration Test Suite (GoogleTest)
+# HNSW Comprehensive Unit & Integration Test Suite (GoogleTest)
 add_executable(test_hnsw
     tests/test_hnsw.cpp
     src/hnsw_index.cpp
@@ -51,13 +55,38 @@ target_link_libraries(test_hnsw PRIVATE gtest_main)
 include(GoogleTest)
 gtest_discover_tests(test_hnsw)
 
-# Existing Distance Benchmark
+# Module 8 Collection Unit & Integration Tests (GoogleTest)
+add_executable(test_collections
+    tests/test_collections.cpp
+    src/collection.cpp
+    src/vector_store.cpp
+    src/hnsw_index.cpp
+    src/mmaparena.cpp
+    src/distance_engine.cpp
+)
+target_link_libraries(test_collections PRIVATE gtest_main)
+gtest_discover_tests(test_collections)
+
+# Module 8 VectorDB Top-Level Manager Tests (GoogleTest)
+add_executable(test_vectordb
+    tests/test_vectordb.cpp
+    src/vectordb.cpp
+    src/collection.cpp
+    src/vector_store.cpp
+    src/hnsw_index.cpp
+    src/mmaparena.cpp
+    src/distance_engine.cpp
+)
+target_link_libraries(test_vectordb PRIVATE gtest_main)
+gtest_discover_tests(test_vectordb)
+
+# Distance Benchmark
 add_executable(bench_distance
     bench/bench_distance.cpp
     src/distance_engine.cpp
 )
 
-# New HNSW Recall vs. QPS Benchmark Executable
+# HNSW Recall vs. QPS Benchmark Executable
 add_executable(bench_hnsw
     bench/bench_hnsw.cpp
     src/hnsw_index.cpp
