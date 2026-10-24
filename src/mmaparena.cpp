@@ -9,8 +9,7 @@
 #include <cassert>
 #include <cstdint>
 #include "../include/mmaparena.hpp"
-
-
+#include "../include/errors.hpp"
 
 MmapArena::MmapArena(const std::string& path, size_t initial_cap, bool read_only)
     : capacity_(initial_cap), read_only_(read_only) {
@@ -22,26 +21,26 @@ MmapArena::MmapArena(const std::string& path, size_t initial_cap, bool read_only
     int prot_flags = read_only_ ? PROT_READ : (PROT_READ | PROT_WRITE);
 
     if (!read_only_ && initial_cap == 0) {
-        throw std::runtime_error("initial capacity must be > 0 in read-write mode");
+        throw vectordb::StorageError("initial capacity must be > 0 in read-write mode");
     }
 
     fd_ = open(path.c_str(), open_flags, 0644);
     if (fd_ == -1) {
-        throw std::runtime_error("Failed to open file: " + std::string(strerror(errno)));
+        throw vectordb::StorageError("Failed to open file: " + std::string(strerror(errno)));
     }
 
     struct stat st;
     if (fstat(fd_, &st) == -1) {
         close(fd_);
         fd_ = -1;
-        throw std::runtime_error("Failed to fstat file: " + std::string(strerror(errno)));
+        throw vectordb::StorageError("Failed to fstat file: " + std::string(strerror(errno)));
     }
 
     if (read_only_) {
         if (st.st_size == 0) {
             close(fd_);
             fd_ = -1;
-            throw std::runtime_error("Cannot mmap an empty file in read-only mode");
+            throw vectordb::StorageError("Cannot mmap an empty file in read-only mode");
         }
         // In read-only mode, the capacity is strictly the file's current size.
         capacity_ = static_cast<size_t>(st.st_size);
@@ -51,7 +50,7 @@ MmapArena::MmapArena(const std::string& path, size_t initial_cap, bool read_only
             if (ftruncate(fd_, static_cast<off_t>(capacity_)) == -1) {
                 close(fd_);
                 fd_ = -1;
-                throw std::runtime_error("Failed to set file size: " + std::string(strerror(errno)));
+                throw vectordb::StorageError("Failed to set file size: " + std::string(strerror(errno)));
             }
         } else {
             // Bigger, already-populated files keep their existing size
@@ -65,7 +64,7 @@ MmapArena::MmapArena(const std::string& path, size_t initial_cap, bool read_only
         close(fd_);
         fd_ = -1;
         data_ = nullptr;
-        throw std::runtime_error("mmap failed: " + std::string(strerror(errno)));
+        throw vectordb::StorageError("mmap failed: " + std::string(strerror(errno)));
     }
 
     assert(reinterpret_cast<uintptr_t>(data_) % kAlignment == 0 &&
@@ -111,26 +110,23 @@ void MmapArena::resize(size_t new_capacity) {
         return;
     }
     if (read_only_) {
-        throw std::runtime_error("cant resize read only storage");
+        throw vectordb::StorageError("cant resize read only storage");
     }
 
     sync();
 
     if (ftruncate(fd_, static_cast<off_t>(new_capacity)) == -1) {
-        throw std::runtime_error("ftruncate failed during resize: " + std::string(strerror(errno)));
+        throw vectordb::StorageError("ftruncate failed during resize: " + std::string(strerror(errno)));
     }
 
     // Map the NEW region before touching the old one. If this fails, the
     // file has already been grown on disk (harmless — ftruncate growing a
     // file is idempotent / not something we need to undo) but this object's
     // old mapping (data_/capacity_) is still fully intact and usable, so the
-    // object remains valid after the throw below. This is the fix for the
-    // previous version, which unmapped the old region first and could leave
-    // the object with data_ == MAP_FAILED and a double-closed fd if the new
-    // mmap() call failed.
+    // object remains valid after the throw below.
     void* new_data = mmap(nullptr, new_capacity, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
     if (new_data == MAP_FAILED) {
-        throw std::runtime_error("mmap failed during resize: " + std::string(strerror(errno)));
+        throw vectordb::StorageError("mmap failed during resize: " + std::string(strerror(errno)));
     }
 
     // New mapping succeeded — now it's safe to release the old one.
@@ -145,7 +141,7 @@ void MmapArena::resize(size_t new_capacity) {
 
 void MmapArena::sync() {
     if (msync(data_, capacity_, MS_SYNC)) {
-        throw std::runtime_error("Failed to sync changes to mapped file: " + std::string(strerror(errno)));
+        throw vectordb::StorageError("Failed to sync changes to mapped file: " + std::string(strerror(errno)));
     }
 }
 

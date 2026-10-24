@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "distance_engine.hpp"
+#include "errors.hpp"
 #include "hnsw_algorithms.hpp"
 #include "hnsw_format.hpp"
 #include "hnsw_index.hpp"
@@ -501,37 +502,37 @@ TEST_F(HnswIntegrationTest, ParameterValidationCreateAndLoad) {
     // dim == 0
     EXPECT_THROW(
         HnswIndex::create(test_path_, 0, 100, [&](uint32_t id) { return dataset.get(id); }),
-        std::invalid_argument
+        vectordb::InvalidArgument
     );
 
     // max_elements == 0
     EXPECT_THROW(
         HnswIndex::create(test_path_, 16, 0, [&](uint32_t id) { return dataset.get(id); }),
-        std::invalid_argument
+        vectordb::InvalidArgument
     );
 
     // M < 2
     EXPECT_THROW(
         HnswIndex::create(test_path_, 16, 100, [&](uint32_t id) { return dataset.get(id); }, 1),
-        std::invalid_argument
+        vectordb::InvalidArgument
     );
 
     // null provider on create
     EXPECT_THROW(
         HnswIndex::create(test_path_, 16, 100, nullptr),
-        std::invalid_argument
+        vectordb::InvalidArgument
     );
 
     // null provider on load
     EXPECT_THROW(
         HnswIndex::load(test_path_, nullptr),
-        std::invalid_argument
+        vectordb::InvalidArgument
     );
 
     // load nonexistent file in writable mode
     EXPECT_THROW(
         HnswIndex::load(test_path_ + "_nonexistent", [&](uint32_t id) { return dataset.get(id); }, /*read_only=*/false),
-        std::runtime_error
+        vectordb::StorageError
     );
 
     // load empty file in writable mode
@@ -541,7 +542,7 @@ TEST_F(HnswIntegrationTest, ParameterValidationCreateAndLoad) {
         std::fclose(fp);
         EXPECT_THROW(
             HnswIndex::load(empty_path, [&](uint32_t id) { return dataset.get(id); }, /*read_only=*/false),
-            std::runtime_error
+            vectordb::StorageError
         );
         std::remove(empty_path.c_str());
     }
@@ -552,7 +553,7 @@ TEST_F(HnswIntegrationTest, AddRuntimeExceptionsAndReadOnlyEnforcement) {
     auto index = HnswIndex::create(test_path_, 16, 3, [&](uint32_t id) { return dataset.get(id); });
 
     // Out-of-order insertion: inserting 1 when node_count is 0
-    EXPECT_THROW(index.add(1), std::logic_error);
+    EXPECT_THROW(index.add(1), vectordb::IndexError);
 
     // Valid insertions up to capacity
     index.add(0);
@@ -560,14 +561,14 @@ TEST_F(HnswIntegrationTest, AddRuntimeExceptionsAndReadOnlyEnforcement) {
     index.add(2);
 
     // Capacity reached: inserting node 3 when max_elements == 3
-    EXPECT_THROW(index.add(3), std::out_of_range);
+    EXPECT_THROW(index.add(3), vectordb::IndexError);
 
     index.sync();
 
     // Reopen in read-only mode and try add
     auto ro_index = HnswIndex::load(test_path_, [&](uint32_t id) { return dataset.get(id); }, /*read_only=*/true);
     EXPECT_TRUE(ro_index.is_read_only());
-    EXPECT_THROW(ro_index.add(0), std::logic_error);
+    EXPECT_THROW(ro_index.add(0), vectordb::IndexError);
 }
 
 TEST_F(HnswIntegrationTest, ConcurrentReadQueriesThreadSafety) {

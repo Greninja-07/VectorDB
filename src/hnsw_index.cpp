@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <stdexcept>
 
+#include "errors.hpp"
+
 namespace hnsw {
 
 HnswIndex::HnswIndex(MmapArena arena, VectorProvider vector_provider, bool read_only)
@@ -45,16 +47,16 @@ HnswIndex HnswIndex::create(
     uint64_t seed)
 {
     if (dim == 0) {
-        throw std::invalid_argument("HNSW dimension must be greater than 0");
+        throw vectordb::InvalidArgument("HNSW dimension must be greater than 0");
     }
     if (max_elements == 0) {
-        throw std::invalid_argument("HNSW max_elements must be greater than 0");
+        throw vectordb::InvalidArgument("HNSW max_elements must be greater than 0");
     }
     if (M < 2) {
-        throw std::invalid_argument("HNSW M must be at least 2");
+        throw vectordb::InvalidArgument("HNSW M must be at least 2");
     }
     if (!vector_provider) {
-        throw std::invalid_argument("HNSW vector_provider cannot be null");
+        throw vectordb::InvalidArgument("HNSW vector_provider cannot be null");
     }
 
     size_t table_bytes = sizeof(HnswHeader) + sizeof(uint64_t) * max_elements;
@@ -88,7 +90,7 @@ HnswIndex HnswIndex::load(
     bool read_only)
 {
     if (!vector_provider) {
-        throw std::invalid_argument("HNSW vector_provider cannot be null");
+        throw vectordb::InvalidArgument("HNSW vector_provider cannot be null");
     }
 
     size_t initial_cap = 0;
@@ -96,10 +98,10 @@ HnswIndex HnswIndex::load(
         std::error_code ec;
         uintmax_t sz = std::filesystem::file_size(path, ec);
         if (ec) {
-            throw std::runtime_error("Failed to load HNSW index: file does not exist or cannot be accessed");
+            throw vectordb::StorageError("Failed to load HNSW index: file does not exist or cannot be accessed");
         }
         if (sz == 0) {
-            throw std::runtime_error("Failed to load HNSW index: file is empty");
+            throw vectordb::StorageError("Failed to load HNSW index: file is empty");
         }
         initial_cap = static_cast<size_t>(sz);
     }
@@ -107,42 +109,42 @@ HnswIndex HnswIndex::load(
     MmapArena arena(path, initial_cap, read_only);
 
     if (arena.capacity() < sizeof(HnswHeader)) {
-        throw std::runtime_error("Corrupted HNSW file: size smaller than HnswHeader");
+        throw vectordb::CorruptFile("Corrupted HNSW file: size smaller than HnswHeader");
     }
 
     const HnswHeader* hdr = reinterpret_cast<const HnswHeader*>(arena.data());
 
     if (hdr->magic != HNSW_MAGIC) {
-        throw std::runtime_error("Invalid HNSW file magic");
+        throw vectordb::CorruptFile("Invalid HNSW file magic");
     }
     if (hdr->version != HNSW_VERSION) {
-        throw std::runtime_error("Unsupported HNSW format version");
+        throw vectordb::CorruptFile("Unsupported HNSW format version");
     }
     if (hdr->dim == 0) {
-        throw std::runtime_error("Invalid HNSW file: dimension is 0");
+        throw vectordb::CorruptFile("Invalid HNSW file: dimension is 0");
     }
     if (hdr->max_elements == 0) {
-        throw std::runtime_error("Invalid HNSW file: max_elements is 0");
+        throw vectordb::CorruptFile("Invalid HNSW file: max_elements is 0");
     }
     if (hdr->M < 2) {
-        throw std::runtime_error("Invalid HNSW file: M is less than 2");
+        throw vectordb::CorruptFile("Invalid HNSW file: M is less than 2");
     }
     if (hdr->M0 == 0) {
-        throw std::runtime_error("Invalid HNSW file: M0 is 0");
+        throw vectordb::CorruptFile("Invalid HNSW file: M0 is 0");
     }
 
     size_t table_bytes = sizeof(HnswHeader) + sizeof(uint64_t) * static_cast<size_t>(hdr->max_elements);
     if (arena.capacity() < table_bytes) {
-        throw std::runtime_error("Corrupted HNSW file: size smaller than header + offset table");
+        throw vectordb::CorruptFile("Corrupted HNSW file: size smaller than header + offset table");
     }
 
     if (hdr->node_count > hdr->max_elements) {
-        throw std::runtime_error("Corrupted HNSW file: node_count exceeds max_elements");
+        throw vectordb::CorruptFile("Corrupted HNSW file: node_count exceeds max_elements");
     }
 
     if (hdr->node_count > 0) {
         if (hdr->entry_point >= hdr->node_count) {
-            throw std::runtime_error("Corrupted HNSW file: entry_point out of range");
+            throw vectordb::CorruptFile("Corrupted HNSW file: entry_point out of range");
         }
 
         size_t table_end = MmapArena::align_up(table_bytes, 64);
@@ -151,16 +153,16 @@ HnswIndex HnswIndex::load(
         uint64_t last_off = offsets[last_id];
 
         if (last_off < table_end) {
-            throw std::runtime_error("Corrupted HNSW file: last node offset is before offset table end");
+            throw vectordb::CorruptFile("Corrupted HNSW file: last node offset is before offset table end");
         }
         if (last_off > arena.capacity() - sizeof(uint32_t)) {
-            throw std::runtime_error("Corrupted HNSW file: last node offset extends past file bounds");
+            throw vectordb::CorruptFile("Corrupted HNSW file: last node offset extends past file bounds");
         }
 
         NodeView last_view(const_cast<char*>(arena.data()) + last_off, hdr->M, hdr->M0);
         size_t last_size = compute_node_size(last_view.max_level(), hdr->M, hdr->M0);
         if (last_size > arena.capacity() - last_off) {
-            throw std::runtime_error("Corrupted HNSW file: last node record extends past file bounds");
+            throw vectordb::CorruptFile("Corrupted HNSW file: last node record extends past file bounds");
         }
     }
 
@@ -210,13 +212,13 @@ void HnswIndex::re_prune_node(uint32_t node_id, uint32_t layer, uint32_t extra_i
 
 void HnswIndex::add(uint32_t node_id) {
     if (read_only_) {
-        throw std::logic_error("Cannot add vectors to a read-only HNSW index");
+        throw vectordb::IndexError("Cannot add vectors to a read-only HNSW index");
     }
     if (node_id != header_->node_count) {
-        throw std::logic_error("Nodes must be inserted in dense sequential order (node_id != node_count)");
+        throw vectordb::IndexError("Nodes must be inserted in dense sequential order (node_id != node_count)");
     }
     if (node_id >= header_->max_elements) {
-        throw std::out_of_range("node_id exceeds index max_elements capacity");
+        throw vectordb::IndexError("node_id exceeds index max_elements capacity");
     }
 
     uint32_t node_level = generate_random_level(rng_, m_L_);
