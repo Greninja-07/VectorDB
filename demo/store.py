@@ -23,11 +23,15 @@ class Store:
         self.root = Path(directory)
         self.root.mkdir(parents=True, exist_ok=True)
         self.index = self.root / "index"
+        self.pending = self.root / "pending-write"
         self.model = model
         self.lock = Lock()
         self.lease = (self.root / "writer.lock").open("a")
         try:
             fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            has_index = self.index.exists() or (self.root / "rebuild").exists()
+            if has_index and not (self.root / "catalog.sqlite3").exists():
+                raise RuntimeError("Choose a dedicated directory for the document catalog")
             with closing(self.connect()) as db, db:
                 db.executescript("""
                     CREATE TABLE IF NOT EXISTS documents (
@@ -70,7 +74,7 @@ class Store:
     def recover(self, db):
         # SQLite is authoritative. An interrupted write may leave the graph ahead.
         count = db.execute("SELECT count(*) FROM chunks").fetchone()[0]
-        if self.index.exists():
+        if self.index.exists() and not self.pending.exists():
             try:
                 if self.engine("count") == count:
                     return
@@ -91,6 +95,7 @@ class Store:
         if self.index.exists():
             shutil.rmtree(self.index)
         staging.rename(self.index)
+        self.pending.unlink(missing_ok=True)
 
     def stats(self):
         with self.lock, closing(self.connect()) as db:
@@ -136,12 +141,15 @@ class Store:
                         db.executemany("INSERT INTO chunks VALUES (?, ?, ?, ?, ?, ?)",
                                        ((count + i, *part[:-1], vectors[i].tobytes())
                                         for i, part in enumerate(pending)))
+                        # A partial graph mutation may leave the old count intact.
+                        self.pending.touch()
                         saved = self.engine("append", count, len(pending), data=vectors.tobytes())
                         if saved != count + len(pending):
                             raise RuntimeError("Incorrect engine count")
             except Exception:
                 self.recover(db)
                 raise
+            self.pending.unlink(missing_ok=True)
         return reports
 
     def search(self, query, k):

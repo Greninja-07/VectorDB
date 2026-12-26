@@ -4,12 +4,12 @@ import logging
 import os
 from pathlib import Path
 import subprocess
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
-from typing import Annotated
 
 from .documents import MAX_BYTES
 from .model import load_model

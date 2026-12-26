@@ -110,3 +110,25 @@ def test_rollback_after_engine_write(tmp_path, model, monkeypatch):
         assert store.search("Original document", 3)["hits"][0]["name"] == "first.txt"
     finally:
         store.close()
+
+
+def test_recover_incomplete_graph_with_unchanged_count(tmp_path, model):
+    with TestClient(create_app(tmp_path, model)) as client:
+        client.post("/api/samples")
+        expected = client.post("/api/search", json={"query": "slow requests"}).json()["hits"]
+    graph = tmp_path / "index/chunks/graph.hnsw"
+    original = graph.stat().st_ino
+    (tmp_path / "pending-write").touch()
+    with TestClient(create_app(tmp_path, model)) as client:
+        assert graph.stat().st_ino != original
+        assert not (tmp_path / "pending-write").exists()
+        assert client.post("/api/search", json={"query": "slow requests"}).json()["hits"] == expected
+
+
+def test_refuses_unrelated_index_directory(tmp_path, model):
+    (tmp_path / "index").mkdir()
+    unrelated = tmp_path / "index/notes.txt"
+    unrelated.write_text("keep")
+    with pytest.raises(RuntimeError, match="dedicated"):
+        Store(tmp_path, model)
+    assert unrelated.read_text() == "keep"
