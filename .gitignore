@@ -78,8 +78,6 @@ data/*.tar.gz
 #task files
 Tasks
 
-.venv-folio/
-
 # Agent and IDE files
 .agents/
 .mcp.json
