@@ -2,8 +2,6 @@
 
 VectorDB is an embedded C++20 vector database. It stores float32 vectors in memory-mapped files and builds a persistent HNSW graph for approximate nearest-neighbor search. Use the C++ API or CLI to create independent collections, append vectors, search by squared Euclidean distance, and reopen a database without rebuilding the graph.
 
-Try [Folio, the semantic document search demo](demo/README.md), with local MiniLM embeddings, a FastAPI backend, and a browser interface for text, Markdown, and PDF files.
-
 ## Build and test
 
 Use Linux or WSL on x86-64 with AVX2 and FMA, a C++20 compiler such as GCC 11 or newer, and CMake 3.15 or newer. CMake fetches GoogleTest 1.14.0 during configuration. Run these commands from the repository root.
@@ -106,8 +104,6 @@ One local WSL run with GCC 11.4 in Release mode used 10,000 SIFT-small vectors, 
 | HNSW, ef=120 | 100% | 9,195 | 6.6x | 107.6 | 147.1 | 248.1 |
 
 At `ef_search=40`, the graph averaged 493 distance calculations per query versus 10,000 for exact search. The synthetic dataset reached 65.2% recall at the same setting. Tune on representative queries and repeat runs to assess latency variation.
-
-See the [recall investigation](docs/synthetic-recall.md) for a comparison of the two datasets and a diagnostic run with the original benchmark settings.
 
 ## Sanitizers
 

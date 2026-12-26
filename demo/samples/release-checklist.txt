@@ -1,7 +1,0 @@
-Release checklist
-
-Before deploying, verify that database migrations are compatible with the previous application version. Use a small canary group to expose the new binary to a fraction of traffic.
-
-Compare the canary's error rate and request latency against the stable group. Keep the initial rollout below five percent until the metrics have remained healthy for ten minutes.
-
-If an alert fires, freeze the rollout. Keep the old container image available so the operator can switch production traffic back immediately.
