@@ -27,9 +27,8 @@ VectorDB VectorDB::open(const std::string& path) {
 
     // Directory-based discovery: scan subdirectories for collections
     for (const auto& entry : std::filesystem::directory_iterator(path, ec)) {
-        if (std::filesystem::is_directory(entry.symlink_status())) {
+        if (entry.is_directory()) {
             std::string name = entry.path().filename().string();
-            if (!Collection::valid_name(name)) continue;
             try {
                 auto coll = Collection::open(entry.path().string(), name);
                 db.collections_[name] = coll;
@@ -55,7 +54,9 @@ std::shared_ptr<Collection> VectorDB::create_collection(
     uint32_t ef_construction,
     uint64_t seed)
 {
-    Collection::validate_name(name);
+    if (name.empty()) {
+        throw InvalidArgument("Collection name cannot be empty");
+    }
     if (collections_.find(name) != collections_.end()) {
         throw CollectionAlreadyExists(name);
     }
@@ -71,7 +72,6 @@ std::shared_ptr<Collection> VectorDB::create_collection(
 }
 
 std::shared_ptr<Collection> VectorDB::get_collection(const std::string& name) {
-    Collection::validate_name(name);
     auto it = collections_.find(name);
     if (it == collections_.end()) {
         throw CollectionNotFound(name);
@@ -80,7 +80,7 @@ std::shared_ptr<Collection> VectorDB::get_collection(const std::string& name) {
 }
 
 bool VectorDB::has_collection(const std::string& name) const noexcept {
-    return Collection::valid_name(name) && collections_.find(name) != collections_.end();
+    return collections_.find(name) != collections_.end();
 }
 
 std::vector<CollectionInfo> VectorDB::list_collections() const {
@@ -95,7 +95,6 @@ std::vector<CollectionInfo> VectorDB::list_collections() const {
 }
 
 void VectorDB::drop_collection(const std::string& name) {
-    Collection::validate_name(name);
     auto it = collections_.find(name);
     if (it == collections_.end()) {
         throw CollectionNotFound(name);

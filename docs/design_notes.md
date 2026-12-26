@@ -26,7 +26,7 @@ This decoupled design is driven by hardware cache efficiency and modular couplin
 * **Architectural Decoupling:** Different vector storage backends (e.g., in-memory buffers, memory-mapped disk arenas, or compressed scalar-quantized vectors) can back the same graph index without mutating the on-disk graph format.
 
 ### Memory-Mapped Persistence & Alignment Contract (Task 1.1)
-The index operates directly on top of `MmapArena` (`include/mmaparena.hpp`), utilizing POSIX mmap, munmap, and msync. To support hardware SIMD execution (`DistanceEngine`):
+The index operates directly on top of `MmapArena` (`include/mmaparena.hpp`), utilizing POSIX `mmap`, `mremap`, and `msync`. To support hardware SIMD execution (`DistanceEngine`):
 * The arena enforces 64-byte alignment on file mappings.
 * All graph nodes, offsets, and header structures maintain 4-byte or 8-byte natural alignment, completely avoiding unaligned load penalties or architecture-dependent memory faults.
 
@@ -37,7 +37,7 @@ The index operates directly on top of `MmapArena` (`include/mmaparena.hpp`), uti
 ### Dense Node IDs vs. Byte Offsets for Neighbor Pointers
 Neighbor connections in edge lists are stored as dense **32-bit integer identifiers (`uint32_t`)**, rather than raw byte offsets or memory pointers:
 1. **Direct Relational Mapping:** Node ID `i` maps 1:1 to row index `i` in the vector storage engine and ground-truth validation sets.
-2. **Growth and Compaction Resilience:** Because nodes are identified by ID, the storage arena can dynamically grow or relocate in virtual memory by mapping the expanded file without requiring a full graph re-indexing pass to rewrite internal pointers.
+2. **Growth and Compaction Resilience:** Because nodes are identified by ID, the storage arena can dynamically grow or relocate in virtual memory via `mremap` without requiring a full graph re-indexing pass to rewrite internal pointers.
 3. **Compact Footprint:** Storing 32-bit IDs halves neighbor table overhead compared to 64-bit absolute file offsets (4 bytes per edge vs. 8 bytes per edge), maximizing the number of neighbors held within a single CPU cache line.
 
 ### Record Layout and O(1) Multi-Layer Lookups
@@ -87,7 +87,7 @@ The expected average size across a geometrically distributed graph is **~140.5 b
 ## 3. Virtual Memory & Typed Access Discipline
 
 ### Zero-Copy Access Without Pointer Invalidation
-A central constraint from Task 1.1 is that `MmapArena::resize()` replaces the mapping, moving the entire virtual memory base address. Retaining heap pointers (`Node*`) or persistent references across function calls that allocate space causes undefined behavior (dangling pointers).
+A central constraint from Task 1.1 is that `MmapArena::resize()` can invoke `mremap`, moving the entire virtual memory base address. Retaining heap pointers (`Node*`) or persistent references across function calls that allocate space causes undefined behavior (dangling pointers).
 
 To guarantee safety and zero deserialization overhead:
 1. **Offset Indirection Table:** An array of `uint64_t node_offsets[max_elements]` is mapped immediately after the 64-byte file header. Resolving node `id` to memory is an `O(1)` lookup:
