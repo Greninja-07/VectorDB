@@ -49,6 +49,53 @@ TEST_F(VectorDBTest, CreateAndListCollections) {
     EXPECT_EQ(faces->dim(), 128u);
 }
 
+TEST_F(VectorDBTest, RejectsUnsafeNamesBeforeFilesystemAccess) {
+    auto db = VectorDB::open(test_db_path_);
+    const std::vector<std::string> invalid = {
+        "", ".", "..", "../outside", "a/b", "a\\b", "/absolute", "C:drive",
+        std::string("alias\0suffix", 12), "line\nbreak", std::string(256, 'a')
+    };
+    for (const auto& name : invalid) {
+        SCOPED_TRACE(name);
+        EXPECT_THROW(db.get_collection(name), InvalidArgument);
+        EXPECT_THROW(db.drop_collection(name), InvalidArgument);
+        EXPECT_FALSE(db.has_collection(name));
+    }
+    // Exercise creation only inside the test database, even on a broken build.
+    EXPECT_THROW(db.create_collection("nested/child", 4), InvalidArgument);
+    EXPECT_FALSE(std::filesystem::exists(test_db_path_ + "/nested"));
+    EXPECT_THROW(db.create_collection(std::string("alias\0suffix", 12), 4), InvalidArgument);
+    EXPECT_FALSE(std::filesystem::exists(test_db_path_ + "/alias"));
+}
+
+TEST_F(VectorDBTest, SkipsLinksAndPreservesOrdinaryNames) {
+    namespace fs = std::filesystem;
+    const auto root = fs::path(test_db_path_);
+    {
+        auto db = VectorDB::open(test_db_path_);
+        db.create_collection("notes.v1 - test", 4);
+        fs::create_directory_symlink("notes.v1 - test", root / "alias");
+        db.create_collection("linked", 4);
+    }
+    fs::rename(root / "linked/vectors.vdb", root / "saved");
+    fs::create_symlink("../saved", root / "linked/vectors.vdb");
+    auto db = VectorDB::open(test_db_path_);
+    EXPECT_TRUE(db.has_collection("notes.v1 - test"));
+    EXPECT_FALSE(db.has_collection("alias"));
+    EXPECT_FALSE(db.has_collection("linked"));
+    EXPECT_THROW(db.drop_collection("alias"), CollectionNotFound);
+    EXPECT_TRUE(fs::exists(root / "notes.v1 - test/vectors.vdb"));
+}
+
+TEST_F(VectorDBTest, StaleHandleCannotDeleteRecreatedCollection) {
+    auto db = VectorDB::open(test_db_path_);
+    auto stale = db.create_collection("items", 4);
+    db.drop_collection("items");
+    db.create_collection("items", 4);
+    stale.reset();
+    EXPECT_TRUE(std::filesystem::exists(test_db_path_ + "/items/graph.hnsw"));
+}
+
 TEST_F(VectorDBTest, DuplicateNameThrows) {
     auto db = VectorDB::open(test_db_path_);
 

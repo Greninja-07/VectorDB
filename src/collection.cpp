@@ -31,13 +31,19 @@ struct DirCleanupGuard {
 Collection::Collection(std::string name, std::string dir_path, DistanceMetric metric, bool read_only)
     : name_(std::move(name)), dir_path_(std::move(dir_path)), metric_(metric), read_only_(read_only) {}
 
-Collection::~Collection() {
-    if (dropped_) {
-        // Explicitly unmap and close files before attempting directory deletion
-        index_.reset();
-        vectors_.reset();
-        std::error_code ec;
-        std::filesystem::remove_all(dir_path_, ec);
+bool Collection::valid_name(const std::string& name) noexcept {
+    if (name.empty() || name.size() > 255 || name == "." || name == "..") {
+        return false;
+    }
+    for (unsigned char c : name) {
+        if (c < 32 || c == 127 || c == '/' || c == '\\' || c == ':') return false;
+    }
+    return true;
+}
+
+void Collection::validate_name(const std::string& name) {
+    if (!valid_name(name)) {
+        throw InvalidArgument("Collection name must be a single safe path component (1-255 bytes)");
     }
 }
 
@@ -51,9 +57,7 @@ std::shared_ptr<Collection> Collection::create(
     uint32_t ef_construction,
     uint64_t seed)
 {
-    if (name.empty()) {
-        throw InvalidArgument("Collection name cannot be empty");
-    }
+    validate_name(name);
     if (std::filesystem::exists(dir_path)) {
         throw CollectionAlreadyExists(name);
     }
@@ -95,18 +99,19 @@ std::shared_ptr<Collection> Collection::open(
     const std::string& name,
     bool read_only)
 {
-    if (!std::filesystem::is_directory(dir_path)) {
+    validate_name(name);
+    if (!std::filesystem::is_directory(std::filesystem::symlink_status(dir_path))) {
         throw CollectionNotFound(name);
     }
 
     std::string vdb_path = dir_path + "/vectors.vdb";
     std::string hnsw_path = dir_path + "/graph.hnsw";
 
-    if (!std::filesystem::exists(vdb_path)) {
-        throw CorruptFile("Missing vectors.vdb in collection: " + name);
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(vdb_path))) {
+        throw CorruptFile("Missing or invalid vectors.vdb in collection: " + name);
     }
-    if (!std::filesystem::exists(hnsw_path)) {
-        throw CorruptFile("Missing graph.hnsw in collection: " + name);
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(hnsw_path))) {
+        throw CorruptFile("Missing or invalid graph.hnsw in collection: " + name);
     }
 
     auto coll = std::shared_ptr<Collection>(new Collection(name, dir_path, DistanceMetric::L2Squared, read_only));
