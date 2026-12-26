@@ -1,0 +1,7 @@
+Database recovery procedure
+
+Nightly snapshots are copied to a separate region and kept for thirty days. Transaction logs are archived every five minutes. Together they allow the team to restore a database to a point just before an accidental deletion.
+
+To recover a missing table, launch an isolated replica from the most recent snapshot. Replay the logs until the desired timestamp, then compare the restored row count with the audit trail. Export only the affected records and import them into production after approval.
+
+Every quarter, perform a complete restoration exercise. Measure the elapsed time from the first alert until the application can serve reads again. Record any missing credentials or dependencies in the recovery checklist.
