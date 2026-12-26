@@ -11,10 +11,12 @@
 #include <new>
 #include <random>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "distance_engine.hpp"
 #include "benchmark.hpp"
+#include "recall_diagnostics.hpp"
 #include <unistd.h>
 #include "hnsw_index.hpp"
 #include "vector_io.hpp"
@@ -206,6 +208,9 @@ int main(int argc, char** argv) {
                   << " | " << benchmark::percentile(timings, 95)
                   << " | " << benchmark::percentile(timings, 99)
                   << " | " << double(comparisons) / timings.size() << '\n';
+    }
+    if (argc > 2 && std::string_view(argv[2]) == "--diagnose") {
+        diagnose_recall(index, aligned_base.get(), aligned_queries.get(), num_queries, stride);
     }
     return 0;
 }
