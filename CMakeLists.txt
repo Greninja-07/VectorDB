@@ -4,7 +4,21 @@ project(VectorDB CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if (MSVC)
+option(VECTORDB_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
+if(VECTORDB_SANITIZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR "VECTORDB_SANITIZERS requires GCC or Clang")
+    endif()
+    add_compile_options(-mavx2 -mfma -O1 -g -fno-omit-frame-pointer
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+    add_link_options(-fsanitize=address,undefined)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Keep ASan's shadow mapping stable across many short-lived test processes.
+        add_compile_options(-fno-pie)
+        add_link_options(-no-pie)
+    endif()
+elseif (MSVC)
     add_compile_options(/arch:AVX2 /O2)
 else()
     add_compile_options(-mavx2 -mfma -O3)

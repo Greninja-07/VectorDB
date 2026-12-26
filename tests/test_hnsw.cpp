@@ -332,6 +332,23 @@ TEST_F(HnswIntegrationTest, EdgeCasesEmptyAndBoundaryQueries) {
     EXPECT_EQ(k_large.matches.size(), 5u);
 }
 
+TEST_F(HnswIntegrationTest, UnalignedQueryAcrossScratchBufferBoundary) {
+    for (uint32_t dim : {1024u, 1025u}) {
+        VectorDataset dataset(2, dim);
+        auto index = HnswIndex::create(test_path_, dim, 2,
+            [&](uint32_t id) { return dataset.get(id); });
+        index.add(0);
+        index.add(1);
+
+        alignas(64) float query[1026];
+        std::copy_n(dataset.get(1), dim, query + 1);
+        auto result = index.search(query + 1, 1, 2);
+        ASSERT_EQ(result.matches.size(), 1u);
+        EXPECT_EQ(result.matches[0].id, 1u);
+        EXPECT_FLOAT_EQ(result.matches[0].distance, 0);
+    }
+}
+
 TEST_F(HnswIntegrationTest, GraphInvariantsAndValidation) {
     const size_t N = 300;
     const size_t DIM = 32;
