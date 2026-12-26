@@ -34,7 +34,8 @@ class VectorDB;
 //   - Managed via std::shared_ptr<Collection>.
 //   - When dropped via VectorDB::drop_collection, mark_dropped() is called.
 //   - Subsequent operations throw CollectionDropped.
-//   - VectorDB removes the files at drop time. A stale handle never deletes files.
+//   - When the last shared_ptr reference is released, the destructor cleans
+//     up on-disk files if dropped.
 class Collection {
 public:
     static std::shared_ptr<Collection> create(
@@ -52,7 +53,7 @@ public:
         const std::string& name,
         bool read_only = false);
 
-    ~Collection() = default;
+    ~Collection();
 
     Collection(const Collection&) = delete;
     Collection& operator=(const Collection&) = delete;
@@ -89,8 +90,6 @@ public:
     bool is_read_only() const noexcept { return read_only_; }
 
 private:
-    static bool valid_name(const std::string& name) noexcept;
-    static void validate_name(const std::string& name);
     Collection(std::string name, std::string dir_path, DistanceMetric metric, bool read_only);
 
     std::string name_;

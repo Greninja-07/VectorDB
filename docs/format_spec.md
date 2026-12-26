@@ -72,9 +72,9 @@ uint64_t node_offsets[max_elements];
 
 * **Purpose:** Maps dense `uint32_t node_id` (`0 <= node_id < node_count`) to the absolute byte offset from the start of the file where that node's record begins.
 * **Size:** `max_elements * 8 bytes` (e.g., 8 MB for 1,000,000 vectors).
-* **Constant-time node access and graph attachment:**
+* **O(1) Access & Reopen:** 
   - Resolving a node ID to its byte offset is an instant single array lookup: `offsets[node_id]`.
-  - On index reopen, the offset table is already in place; no graph scan or pointer rebuilding is required. Opening also initializes a visited array sized to the configured capacity.
+  - On index reopen, the offset table is already in place; no file scanning or pointer rebuilding is required (O(1) startup).
 
 ---
 

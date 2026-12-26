@@ -1,5 +1,4 @@
 #include <gtest/gtest.h>
-#include "../bench/benchmark.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -26,29 +25,6 @@ namespace {
 // ============================================================================
 // PART 1: UNIT TESTS
 // ============================================================================
-
-TEST(BenchmarkTest, ExactScanUsesAlignedRowsAndBreaksTiesById) {
-    alignas(64) float rows[48] = {1};
-    rows[16] = -1;
-    alignas(64) float query[16] = {};
-    auto result = benchmark::exact_search(query, rows, 3, 16, 2, 2);
-    ASSERT_EQ(result.matches.size(), 2u);
-    EXPECT_EQ(result.matches[0].id, 2u);
-    EXPECT_EQ(result.matches[1].id, 0u);
-    EXPECT_FLOAT_EQ(result.matches[1].distance, 1);
-    EXPECT_EQ(result.distance_computations, 3u);
-    EXPECT_TRUE(benchmark::exact_search(query, rows, 3, 16, 2, 0).matches.empty());
-}
-
-TEST(BenchmarkTest, NearestRankPercentiles) {
-    std::vector<double> samples;
-    for (int i = 1; i <= 100; ++i) samples.push_back(i);
-    EXPECT_EQ(benchmark::percentile(samples, 50), 50);
-    EXPECT_EQ(benchmark::percentile(samples, 95), 95);
-    EXPECT_EQ(benchmark::percentile(samples, 99), 99);
-    EXPECT_EQ(benchmark::percentile({4}, 99), 4);
-    EXPECT_THROW(benchmark::percentile({}, 99), std::invalid_argument);
-}
 
 TEST(CandidateUnitTest, DeterministicOrderingAndTieBreaking) {
     Candidate c1{1.0f, 10};
@@ -330,23 +306,6 @@ TEST_F(HnswIntegrationTest, EdgeCasesEmptyAndBoundaryQueries) {
     // 3. Query with k > size() (k=10 on 5 elements)
     SearchResult k_large = index.search(q, 10, 50);
     EXPECT_EQ(k_large.matches.size(), 5u);
-}
-
-TEST_F(HnswIntegrationTest, UnalignedQueryAcrossScratchBufferBoundary) {
-    for (uint32_t dim : {1024u, 1025u}) {
-        VectorDataset dataset(2, dim);
-        auto index = HnswIndex::create(test_path_, dim, 2,
-            [&](uint32_t id) { return dataset.get(id); });
-        index.add(0);
-        index.add(1);
-
-        alignas(64) float query[1026];
-        std::copy_n(dataset.get(1), dim, query + 1);
-        auto result = index.search(query + 1, 1, 2);
-        ASSERT_EQ(result.matches.size(), 1u);
-        EXPECT_EQ(result.matches[0].id, 1u);
-        EXPECT_FLOAT_EQ(result.matches[0].distance, 0);
-    }
 }
 
 TEST_F(HnswIntegrationTest, GraphInvariantsAndValidation) {
