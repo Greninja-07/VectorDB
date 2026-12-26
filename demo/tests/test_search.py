@@ -35,11 +35,13 @@ def test_document_search_and_restart(tmp_path, model):
     with TestClient(create_app(tmp_path, model)) as client:
         assert client.get("/api/stats").json()["chunks"] == 0
         assert client.post("/api/search", json=query).json()["hits"] == []
-        files = [(p.name, p.read_bytes()) for p in sorted(SAMPLES.iterdir())]
+        files = [(p.name, p.read_bytes()) for p in sorted(SAMPLES.iterdir()) if not p.name.startswith(".")]
         response = client.post("/api/import", files=[("files", f) for f in files])
         assert response.status_code == 200
         assert all(f["status"] == "indexed" for f in response.json()["files"])
-        assert all(f["status"] == "duplicate" for f in client.post("/api/samples").json()["files"])
+        samples = client.post("/api/samples").json()["files"]
+        assert len(samples) == len(files)
+        assert all(f["status"] == "duplicate" for f in samples)
         stats = client.get("/api/stats").json()
         assert len(stats["documents"]) == len(files)
         assert stats["chunks"] > len(files)

@@ -53,7 +53,8 @@ def create_app(directory, model=None):
 
     @app.post("/api/samples")
     def samples():
-        files = [(p.name, p.read_bytes()) for p in sorted((ROOT / "samples").iterdir()) if p.is_file()]
+        files = [(p.name, p.read_bytes()) for p in sorted((ROOT / "samples").iterdir())
+                 if p.is_file() and p.suffix in {".txt", ".md", ".pdf"}]
         return {"files": app.state.store.ingest(files)}
 
     @app.post("/api/search")
