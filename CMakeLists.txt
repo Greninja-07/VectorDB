@@ -14,6 +14,9 @@ include_directories(include)
 
 # GoogleTest via FetchContent
 include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 FetchContent_Declare(
     googletest
     URL https://github.com/google/googletest/archive/refs/tags/v1.14.0.zip
@@ -41,11 +44,13 @@ add_executable(test_mmap_unit
     tests/test_mmaparena.cpp
     src/mmaparena.cpp
 )
+add_test(NAME mmap_unit COMMAND test_mmap_unit)
 
 add_executable(test_distance_engine
     tests/test_distance_engine.cpp
     src/distance_engine.cpp
 )
+add_test(NAME distance_engine COMMAND test_distance_engine)
 
 # HNSW Comprehensive Unit & Integration Test Suite (GoogleTest)
 add_executable(test_hnsw
@@ -56,7 +61,7 @@ add_executable(test_hnsw
 )
 target_link_libraries(test_hnsw PRIVATE gtest_main)
 include(GoogleTest)
-gtest_discover_tests(test_hnsw)
+gtest_discover_tests(test_hnsw WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Module 8 Collection Unit & Integration Tests (GoogleTest)
 add_executable(test_collections
@@ -68,7 +73,7 @@ add_executable(test_collections
     src/distance_engine.cpp
 )
 target_link_libraries(test_collections PRIVATE gtest_main)
-gtest_discover_tests(test_collections)
+gtest_discover_tests(test_collections WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Module 8 VectorDB Top-Level Manager Tests (GoogleTest)
 add_executable(test_vectordb
@@ -81,7 +86,7 @@ add_executable(test_vectordb
     src/distance_engine.cpp
 )
 target_link_libraries(test_vectordb PRIVATE gtest_main)
-gtest_discover_tests(test_vectordb)
+gtest_discover_tests(test_vectordb WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_executable(sift_flat bench/sift_flat.cpp)
 
@@ -98,3 +103,8 @@ add_executable(bench_hnsw
     src/mmaparena.cpp
     src/distance_engine.cpp
 )
+add_test(NAME benchmark_smoke COMMAND bench_hnsw)
+set_tests_properties(benchmark_smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "flat [|] 1[.]0000"
+    FAIL_REGULAR_EXPRESSION "nan|[|] inf"
+    LABELS benchmark)
