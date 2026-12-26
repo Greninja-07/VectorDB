@@ -95,7 +95,7 @@ class Store:
     def stats(self):
         with self.lock, closing(self.connect()) as db:
             docs = db.execute("""
-                SELECT d.id, name, count(*) AS chunks FROM documents d
+                SELECT d.id, name, count(*) AS chunks, max(c.page) AS pages FROM documents d
                 JOIN chunks c ON c.document = d.id GROUP BY d.id ORDER BY d.id DESC
             """).fetchall()
             size = sum(path.stat().st_size for path in (self.index / "chunks").iterdir())
@@ -152,7 +152,8 @@ class Store:
             hits = []
             for chunk, distance in result.pop("matches"):
                 row = db.execute("""
-                    SELECT name, c.document, c.page, start, end, substr(text, start+1, end-start) AS excerpt
+                    SELECT name, c.document, c.page, start, end, substr(text, start+1, end-start) AS excerpt,
+                           c.id - (SELECT min(id) FROM chunks WHERE document=c.document) + 1 AS passage
                     FROM chunks c JOIN documents d ON d.id = c.document
                     JOIN pages p ON p.document = c.document AND p.page = c.page WHERE c.id=?
                 """, (chunk,)).fetchone()

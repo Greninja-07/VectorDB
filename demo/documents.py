@@ -1,6 +1,7 @@
 """Document extraction and token-aware overlapping passages."""
 from io import BytesIO
 from pathlib import Path
+import re
 import unicodedata
 
 from pypdf import PdfReader
@@ -51,6 +52,20 @@ def passages(pages, tokenizer):
             continue
         offsets = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True,
                             truncation=False, verbose=False)["offset_mapping"]
+        # For short notes, use paragraphs rather than burying a match in a whole page.
+        breaks = list(re.finditer(r"\n[ \t]*\n", text)) if len(offsets) <= 200 else []
+        if breaks:
+            left = 0
+            for paragraph in breaks:
+                right = paragraph.start()
+                if right - left >= 120:
+                    yield page, left, right, text[left:right]
+                    left = paragraph.end()
+                    while left < len(text) and text[left].isspace():
+                        left += 1
+            if left < len(text) and text[left:].strip():
+                yield page, left, len(text), text[left:]
+            continue
         start = 0
         while start < len(offsets):
             end = min(start + 200, len(offsets))

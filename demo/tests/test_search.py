@@ -45,6 +45,9 @@ def test_document_search_and_restart(tmp_path, model):
         assert stats["chunks"] > len(files)
         result = client.post("/api/search", json=query).json()
         assert result["hits"][0]["name"] == "database-backups.txt"
+        assert result["hits"][0]["passage"] == 2
+        assert "missing table" in result["hits"][0]["excerpt"]
+        assert "Nightly snapshots" not in result["hits"][0]["excerpt"]
         assert 0 <= result["retrieval_ms"] <= result["total_ms"]
         assert result["comparisons"] > 0
         # Independently check the engine ranking and scores on this small collection.
