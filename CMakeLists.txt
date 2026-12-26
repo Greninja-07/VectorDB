@@ -33,6 +33,9 @@ add_executable(vector_db
     src/distance_engine.cpp
 )
 
+add_test(NAME cli COMMAND ${CMAKE_COMMAND}
+    -DCLI=$<TARGET_FILE:vector_db> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.cmake)
+
 # Existing Unit Tests
 add_executable(test_mmap_unit
     tests/test_mmaparena.cpp
@@ -79,6 +82,8 @@ add_executable(test_vectordb
 )
 target_link_libraries(test_vectordb PRIVATE gtest_main)
 gtest_discover_tests(test_vectordb)
+
+add_executable(sift_flat bench/sift_flat.cpp)
 
 # Distance Benchmark
 add_executable(bench_distance
