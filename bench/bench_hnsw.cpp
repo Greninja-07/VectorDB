@@ -1,9 +1,9 @@
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
+#include <cstdlib>
+#include <numeric>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -14,7 +14,8 @@
 #include <vector>
 
 #include "distance_engine.hpp"
-#include "flat_search.hpp"
+#include "benchmark.hpp"
+#include <unistd.h>
 #include "hnsw_index.hpp"
 #include "vector_io.hpp"
 
@@ -28,8 +29,8 @@ struct BenchDataset {
 };
 
 // Generates synthetic data if real SIFT files are absent
-BenchDataset generate_synthetic_dataset(size_t num_base, size_t num_queries, uint32_t dim, size_t k) {
-    std::cout << "[INFO] Real SIFT data not found in data/. Generating " 
+BenchDataset generate_synthetic_dataset(size_t num_base, size_t num_queries, uint32_t dim) {
+    std::cout << "[INFO] SIFT files unavailable. Generating "
               << num_base << " synthetic vectors (dim=" << dim << ") for benchmark...\n";
 
     std::mt19937 rng(42);
@@ -51,23 +52,10 @@ BenchDataset generate_synthetic_dataset(size_t num_base, size_t num_queries, uin
         }
     }
 
-    std::cout << "[INFO] Computing brute-force ground truth for " << num_queries << " queries...\n";
-    // Convert to VectorRecord format for flat_search
-    std::vector<VectorRecord<float>> records;
-    records.reserve(num_base);
-    for (uint32_t i = 0; i < num_base; ++i) {
-        records.push_back(VectorRecord<float>{static_cast<int>(i), dataset.base[i], {}});
-    }
-
-    dataset.ground_truth.resize(num_queries);
-    for (size_t q = 0; q < num_queries; ++q) {
-        dataset.ground_truth[q] = flat_search(dataset.queries[q], records, k);
-    }
-
     return dataset;
 }
 
-BenchDataset load_dataset(const std::string& data_dir, size_t k) {
+BenchDataset load_dataset(const std::string& data_dir) {
     std::string base_path = data_dir + "/siftsmall_base.fvecs";
     std::string query_path = data_dir + "/siftsmall_query.fvecs";
     std::string gt_path = data_dir + "/siftsmall_groundtruth.ivecs";
@@ -78,6 +66,7 @@ BenchDataset load_dataset(const std::string& data_dir, size_t k) {
         auto query_records = VectorStoreIO::read_vecs<float>(query_path);
         auto gt_records = VectorStoreIO::read_vecs<int32_t>(gt_path);
 
+        if (base_records.empty()) throw std::runtime_error("Empty base dataset");
         BenchDataset dataset;
         dataset.dim = static_cast<uint32_t>(base_records[0].vector.size());
         dataset.base.reserve(base_records.size());
@@ -92,20 +81,19 @@ BenchDataset load_dataset(const std::string& data_dir, size_t k) {
         return dataset;
     }
 
-    return generate_synthetic_dataset(10000, 100, 128, k);
+    return generate_synthetic_dataset(10000, 100, 128);
 }
 
 int main(int argc, char** argv) {
     std::string data_dir = (argc > 1) ? argv[1] : "data";
     const size_t K = 10;
-    const std::string index_path = "bench_hnsw.bin";
 
     std::cout << "=================================================================\n";
     std::cout << "               VectorDB HNSW Benchmark Suite                    \n";
     std::cout << "=================================================================\n";
 
     // 1. Load or generate dataset
-    BenchDataset dataset = load_dataset(data_dir, K);
+    BenchDataset dataset = load_dataset(data_dir);
     const size_t num_base = dataset.base.size();
     const size_t num_queries = dataset.queries.size();
     const uint32_t dim = dataset.dim;
@@ -113,33 +101,37 @@ int main(int argc, char** argv) {
     std::cout << "Dataset: " << num_base << " base vectors, " 
               << num_queries << " query vectors, dim = " << dim << "\n\n";
 
-    // Allocate 64-byte aligned base vector buffer for DistanceEngine AVX2 compatibility
-    size_t stride = (dim + 15) & ~15;
-    size_t total_bytes = num_base * stride * sizeof(float);
-    size_t aligned_bytes = ((total_bytes + DistanceEngine::kAssumedAlignment - 1) /
-                            DistanceEngine::kAssumedAlignment) * DistanceEngine::kAssumedAlignment;
-
-    auto aligned_deleter = [](float* p) {
-        ::operator delete[](p, std::align_val_t{DistanceEngine::kAssumedAlignment});
-    };
-    std::unique_ptr<float[], decltype(aligned_deleter)> aligned_base(
-        static_cast<float*>(::operator new[](aligned_bytes, std::align_val_t{DistanceEngine::kAssumedAlignment})),
-        aligned_deleter
-    );
-    std::memset(aligned_base.get(), 0, aligned_bytes);
-
-    for (size_t i = 0; i < num_base; ++i) {
-        std::memcpy(&aligned_base[i * stride], dataset.base[i].data(), dim * sizeof(float));
+    if (num_base < K || num_base > UINT32_MAX || num_queries == 0 || !dim ||
+        (!dataset.ground_truth.empty() && dataset.ground_truth.size() != num_queries)) {
+        throw std::runtime_error("Invalid benchmark dataset");
     }
-
-    auto vector_provider = [&](uint32_t id) -> const float* {
-        return &aligned_base[id * stride];
+    const size_t stride = (static_cast<size_t>(dim) + 15) & ~size_t(15);
+    auto align_rows = [&](const std::vector<std::vector<float>>& rows) {
+        auto* data = static_cast<float*>(std::aligned_alloc(
+            DistanceEngine::kAssumedAlignment, rows.size() * stride * sizeof(float)));
+        if (!data) throw std::bad_alloc();
+        std::unique_ptr<float[], decltype(&std::free)> buffer(data, &std::free);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].size() != dim) throw std::runtime_error("Inconsistent dimensions");
+            std::copy(rows[i].begin(), rows[i].end(), data + i * stride);
+        }
+        return buffer;
     };
+    const auto aligned_base = align_rows(dataset.base);
+    const auto aligned_queries = align_rows(dataset.queries);
+    auto vector_provider = [&](uint32_t id) { return aligned_base.get() + id * stride; };
 
-    // 2. Build HNSW Index
-    std::remove(index_path.c_str());
+    char index_path[] = "bench_hnsw-XXXXXX";
+    int fd = mkstemp(index_path);
+    if (fd < 0) throw std::runtime_error("Cannot create temporary graph");
+    close(fd);
+    struct Cleanup {
+        const char* path;
+        ~Cleanup() { std::remove(path); }
+    } cleanup{index_path};
+    using Clock = std::chrono::steady_clock;
     std::cout << ">>> Building HNSW index (M=16, ef_construction=200)...\n";
-    auto t_build_start = std::chrono::high_resolution_clock::now();
+    auto t_build_start = Clock::now();
 
     auto index = hnsw::HnswIndex::create(
         index_path,
@@ -156,7 +148,7 @@ int main(int argc, char** argv) {
     }
     index.sync();
 
-    auto t_build_end = std::chrono::high_resolution_clock::now();
+    auto t_build_end = Clock::now();
     double build_seconds = std::chrono::duration<double>(t_build_end - t_build_start).count();
     size_t file_size = fs::file_size(index_path);
 
@@ -165,85 +157,55 @@ int main(int argc, char** argv) {
     std::cout << "Index File Size: " << file_size / (1024 * 1024.0) << " MiB ("
               << static_cast<double>(file_size) / num_base << " bytes/node)\n\n";
 
-    // 3. Warm-up Pass
-    std::cout << ">>> Running warm-up pass...\n";
-    for (size_t q = 0; q < std::min(num_queries, (size_t)50); ++q) {
-        index.search(dataset.queries[q].data(), K, 50);
-    }
+    constexpr size_t repeats = 5;
+    std::cout << "One warm-up pass, " << repeats << " measured passes per method\n"
+              << "method | Recall@10 | QPS | Speedup | p50_us | p95_us | p99_us | Avg comparisons\n";
 
-    // 4. Measure Brute Force Flat Search Baseline
-    std::cout << ">>> Measuring brute-force flat search baseline...\n";
-    std::vector<VectorRecord<float>> flat_records;
-    flat_records.reserve(num_base);
-    for (uint32_t i = 0; i < num_base; ++i) {
-        flat_records.push_back(VectorRecord<float>{static_cast<int>(i), dataset.base[i], {}});
-    }
+    // For synthetic data the first exact pass supplies the reference IDs.
+    const bool synthetic = dataset.ground_truth.empty();
+    if (synthetic) dataset.ground_truth.resize(num_queries);
+    double flat_qps = 0;
+    for (size_t ef : {0, 10, 20, 40, 80, 120, 200, 400}) {
+        std::vector<double> timings;
+        timings.reserve(repeats * num_queries);
+        size_t hits = 0;
+        size_t comparisons = 0;
+        for (size_t pass = 0; pass <= repeats; ++pass) {
+            for (size_t q = 0; q < num_queries; ++q) {
+                const float* query = aligned_queries.get() + q * stride;
+                const auto start = Clock::now();
+                auto result = ef ? index.search(query, K, ef)
+                                 : benchmark::exact_search(query, aligned_base.get(), num_base, stride, dim, K);
+                const auto end = Clock::now();
 
-    auto t_flat_start = std::chrono::high_resolution_clock::now();
-    for (size_t q = 0; q < num_queries; ++q) {
-        flat_search(dataset.queries[q], flat_records, K);
-    }
-    auto t_flat_end = std::chrono::high_resolution_clock::now();
-    double flat_seconds = std::chrono::duration<double>(t_flat_end - t_flat_start).count();
-    double flat_qps = num_queries / flat_seconds;
-    std::cout << "Flat Search QPS: " << std::setprecision(1) << flat_qps << " queries/sec\n\n";
-
-    // 5. Sweep ef_search
-    std::vector<size_t> ef_sweep = {10, 20, 40, 80, 120, 200, 400};
-
-    std::cout << ">>> Sweeping ef_search to evaluate Recall vs. QPS:\n";
-    std::cout << "---------------------------------------------------------------------------------------------------------\n";
-    std::cout << "| ef_search | Recall@10 | QPS (queries/s) | Speedup vs Flat | Median Lat (us) | p99 Lat (us) | Avg Dist Comps |\n";
-    std::cout << "---------------------------------------------------------------------------------------------------------\n";
-
-    for (size_t ef : ef_sweep) {
-        std::vector<double> latencies_us;
-        latencies_us.reserve(num_queries);
-        size_t total_hits = 0;
-        size_t total_dist_comps = 0;
-
-        auto t_sweep_start = std::chrono::high_resolution_clock::now();
-
-        for (size_t q = 0; q < num_queries; ++q) {
-            auto t0 = std::chrono::high_resolution_clock::now();
-            auto res = index.search(dataset.queries[q].data(), K, ef);
-            auto t1 = std::chrono::high_resolution_clock::now();
-
-            latencies_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
-            total_dist_comps += res.distance_computations;
-
-            // Compute Recall@K against true top-K ground truth only
-            const auto& gt = dataset.ground_truth[q];
-            auto gt_end = (gt.size() >= K) ? gt.begin() + K : gt.end();
-            for (const auto& match : res.matches) {
-                if (std::find(gt.begin(), gt_end, static_cast<int32_t>(match.id)) != gt_end) {
-                    total_hits++;
+                auto& truth = dataset.ground_truth[q];
+                if (pass == 0) {
+                    if (synthetic && ef == 0) {
+                        for (const auto& match : result.matches) truth.push_back(match.id);
+                    }
+                    if (truth.size() < K) throw std::runtime_error("Incomplete ground truth");
+                    continue;
+                }
+                timings.push_back(std::chrono::duration<double, std::micro>(end - start).count());
+                comparisons += result.distance_computations;
+                for (const auto& match : result.matches) {
+                    if (std::find(truth.begin(), truth.begin() + K, match.id) != truth.begin() + K) {
+                        ++hits;
+                    }
                 }
             }
         }
-
-        auto t_sweep_end = std::chrono::high_resolution_clock::now();
-        double sweep_sec = std::chrono::duration<double>(t_sweep_end - t_sweep_start).count();
-        double qps = num_queries / sweep_sec;
-        double recall = static_cast<double>(total_hits) / (num_queries * K);
-        double avg_comps = static_cast<double>(total_dist_comps) / num_queries;
-
-        std::sort(latencies_us.begin(), latencies_us.end());
-        double med_lat = latencies_us[num_queries / 2];
-        double p99_lat = latencies_us[static_cast<size_t>(num_queries * 0.99)];
-
-        std::cout << "| " << std::setw(9) << ef << " | "
-                  << std::fixed << std::setprecision(4) << std::setw(9) << recall << " | "
-                  << std::setprecision(1) << std::setw(15) << qps << " | "
-                  << std::setprecision(1) << std::setw(13) << (qps / flat_qps) << "x | "
-                  << std::setprecision(1) << std::setw(15) << med_lat << " | "
-                  << std::setprecision(1) << std::setw(12) << p99_lat << " | "
-                  << std::setprecision(1) << std::setw(14) << avg_comps << " |\n";
+        const double total_us = std::accumulate(timings.begin(), timings.end(), 0.0);
+        const double qps = timings.size() * 1e6 / total_us;
+        if (!ef) flat_qps = qps;
+        std::sort(timings.begin(), timings.end());
+        std::cout << (ef ? "ef=" + std::to_string(ef) : "flat")
+                  << " | " << std::fixed << std::setprecision(4) << double(hits) / (timings.size() * K)
+                  << " | " << std::setprecision(1) << qps << " | " << qps / flat_qps << "x"
+                  << " | " << benchmark::percentile(timings, 50)
+                  << " | " << benchmark::percentile(timings, 95)
+                  << " | " << benchmark::percentile(timings, 99)
+                  << " | " << double(comparisons) / timings.size() << '\n';
     }
-
-    std::cout << "---------------------------------------------------------------------------------------------------------\n";
-
-    // Clean up temporary benchmark file
-    std::remove(index_path.c_str());
     return 0;
 }
